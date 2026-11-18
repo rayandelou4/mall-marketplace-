@@ -42,9 +42,9 @@ const FAQS = [
 ];
 
 const STEPS = [
-  { n: "01", title: "Publiez votre annonce", text: "Photos, prix, état, ville — en quelques minutes, votre article est visible par des milliers d'acheteurs." },
-  { n: "02", title: "Discutez et négociez", text: "Répondez aux questions et fixez les détails de la remise ou de la livraison via la messagerie intégrée." },
-  { n: "03", title: "Encaissez à la remise", text: "Remettez le produit ou réalisez la prestation, puis recevez le paiement en espèces en main propre." },
+  { n: "01", title: "Publiez votre annonce", text: "Photos, prix, état, ville — en quelques minutes, votre article est visible par des milliers d'acheteurs.", image: "https://images.unsplash.com/photo-1494438639946-1ebd1d20bf85?auto=format&fit=crop&w=960&q=80", imageAlt: "Objets du quotidien soigneusement présentés" },
+  { n: "02", title: "Discutez et négociez", text: "Répondez aux questions et fixez les détails de la remise ou de la livraison via la messagerie intégrée.", image: "https://images.unsplash.com/photo-1521737711867-e3b97375f902?auto=format&fit=crop&w=960&q=80", imageAlt: "Deux personnes échangent autour d’un projet" },
+  { n: "03", title: "Encaissez à la remise", text: "Remettez le produit ou réalisez la prestation, puis recevez le paiement en espèces en main propre.", image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=960&q=80", imageAlt: "Paiement effectué lors d’un achat" },
 ];
 
 const HERO_FALLBACKS = [
@@ -448,10 +448,13 @@ export default function MallHomePage() {
           <SectionHeading title="Comment ça marche" subtitle="Trois étapes, de l’annonce à la remise." t={t} />
           <div className="grid gap-6 sm:grid-cols-3">
             {STEPS.map((step) => (
-              <div key={step.n} className={cx("rounded-2xl border p-6", t.cardBorder, t.cardBg)}>
-                <span className="font-mono text-3xl font-semibold text-indigo-200">{step.n}</span>
-                <p className={cx("mt-3 text-lg font-semibold", t.textPrimary)}>{step.title}</p>
-                <p className={cx("mt-2 text-sm", t.textMuted)}>{step.text}</p>
+              <div key={step.n} className={cx("overflow-hidden rounded-2xl border", t.cardBorder, t.cardBg)}>
+                <img src={step.image} alt={step.imageAlt} loading="lazy" decoding="async" className="aspect-[16/9] w-full object-cover" />
+                <div className="p-6">
+                  <span className="font-mono text-3xl font-semibold text-indigo-200">{step.n}</span>
+                  <p className={cx("mt-3 text-lg font-semibold", t.textPrimary)}>{step.title}</p>
+                  <p className={cx("mt-2 text-sm", t.textMuted)}>{step.text}</p>
+                </div>
               </div>
             ))}
           </div>

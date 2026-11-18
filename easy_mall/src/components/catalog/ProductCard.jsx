@@ -29,7 +29,7 @@ export function ProductCard({ product, index = 0, t, onToggleFavorite, showSelle
               className="h-full w-full object-cover"
             />
           ) : (
-            <div className={cx("flex h-full w-full items-center justify-center bg-gradient-to-br", gradient)}>
+            <div className={cx("flex h-full w-full items-center justify-center bg-linear-to-br", gradient)}>
               <ImageOff className="h-8 w-8 text-white/80" strokeWidth={1.5} />
             </div>
           )}

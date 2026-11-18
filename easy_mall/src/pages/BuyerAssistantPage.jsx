@@ -61,12 +61,20 @@ export default function BuyerAssistantPage() {
     <div className={cx("min-h-screen transition-colors duration-300", t.pageBg, t.textPrimary)}>
       <SiteHeader />
       <main className="mx-auto min-h-[65vh] max-w-5xl px-4 py-10 sm:px-6">
-        <SectionHeading
-          eyebrow="Assistant d’achat"
-          title="Trouvez ce qui vous convient"
-          subtitle="Décrivez votre besoin, vos priorités et votre budget. Les recommandations proviennent uniquement des annonces disponibles."
-          t={t}
-        />
+        <div className="mb-7 grid gap-5 sm:grid-cols-[minmax(0,1fr)_16rem] sm:items-center">
+          <SectionHeading
+            eyebrow="Assistant d’achat"
+            title="Trouvez ce qui vous convient"
+            subtitle="Décrivez votre besoin, vos priorités et votre budget. Les recommandations proviennent uniquement des annonces disponibles."
+            t={t}
+          />
+          <img
+            src="https://images.unsplash.com/photo-1486312338219-ce68d2c6f44d?auto=format&fit=crop&w=1200&q=80"
+            alt="Ordinateur ouvert sur un espace de travail lumineux"
+            fetchPriority="high"
+            className="aspect-video w-full rounded-xl object-cover sm:aspect-4/3"
+          />
+        </div>
 
         <form onSubmit={handleSubmit} className={cx("mt-7 border-y py-5", t.border)}>
           <label htmlFor="buyer-assistant-message" className={cx("mb-2 block text-sm font-semibold", t.textPrimary)}>

@@ -219,7 +219,7 @@ export function SiteHeader({ initialSearch = "" }) {
           />
         </form>
 
-        <div className="ml-auto flex min-w-0 shrink-0 items-center gap-2 sm:gap-3">
+        <div className="ml-auto flex min-w-0 shrink-0 items-center gap-2 sm:gap-3 md:ml-0">
         <Link to="/panier" aria-label="Panier" className={cx("relative rounded-full border p-2 hover:border-indigo-400", t.border)}>
           <ShoppingBag className="h-4 w-4" />
           {totalItems > 0 && (
@@ -295,7 +295,7 @@ export function SiteHeader({ initialSearch = "" }) {
 
         <div className="hidden min-w-0 sm:block"><AuthArea t={t} /></div>
 
-        <button className="shrink-0 xl:hidden" onClick={() => setMobileOpen(!mobileOpen)} aria-label="Menu">
+        <button className="shrink-0 xl:hidden" onClick={() => setMobileOpen(!mobileOpen)} aria-label="Menu" aria-expanded={mobileOpen} title="Ouvrir le menu">
           {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </button>
         </div>
