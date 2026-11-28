@@ -69,6 +69,11 @@ class ConversationStartSerializerTests(TestCase):
         self.assertEqual(first.pk, second.pk)
         self.assertEqual(Conversation.objects.count(), 1)
         data = ConversationSerializer(second, context={"request": self.request}).data
+        self.assertIsNone(data["other_phone_number"])
+
+        self.recipient.show_phone_on_listings = True
+        self.recipient.save(update_fields=["show_phone_on_listings"])
+        data = ConversationSerializer(second, context={"request": self.request}).data
         self.assertEqual(data["other_phone_number"], self.recipient.phone_number)
         self.assertEqual(
             {product["id"] for product in data["products"]},

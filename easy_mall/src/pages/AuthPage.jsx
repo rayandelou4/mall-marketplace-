@@ -5,7 +5,7 @@ import { useAuth } from "../features/auth/AuthContext";
 import { useTheme } from "../features/theme/ThemeContext";
 import { API_BASE_URL } from "../lib/apiClient";
 import { uploadToCloudinary } from "../lib/cloudinary";
-import { TextField, PasswordField, Button, Alert } from "../components/ui/FormControls";
+import { TextField, PhoneField, PasswordField, Button, Alert } from "../components/ui/FormControls";
 import { cx } from "../styles/theme";
 import { ProfilePhotoViewer } from "../components/ui/ProfilePhotoViewer";
 
@@ -149,7 +149,7 @@ function RegisterForm({ t, loading, onSubmit, onSwitch }) {
       </div>
       <TextField label="Nom d'utilisateur" value={form.username} onChange={update("username")} hint="Lettres, chiffres et tirets uniquement." required t={t} />
       <TextField label="E-mail" type="email" value={form.email} onChange={update("email")} required t={t} />
-      <TextField label="Téléphone" type="tel" value={form.phone_number} onChange={update("phone_number")} placeholder="+243 8xx xxx xxx" required t={t} />
+      <PhoneField label="Téléphone" value={form.phone_number} onChange={update("phone_number")} defaultCountryCode="CD" required t={t} />
       {form.seller_type === "professional" && (
         <>
           <TextField label="Nom de la boutique" value={form.shop_name} onChange={update("shop_name")} t={t} />

@@ -4,7 +4,7 @@ import { CheckCircle2, MessageCircle, PackageCheck } from "lucide-react";
 import { SiteHeader } from "../components/layout/SiteHeader";
 import { SiteFooter } from "../components/layout/SiteFooter";
 import { SectionHeading, ErrorBlock } from "../components/ui/StatusBlocks";
-import { AreaField, Button, TextField } from "../components/ui/FormControls";
+import { AreaField, Button, PhoneField, TextField } from "../components/ui/FormControls";
 import { useTheme } from "../features/theme/ThemeContext";
 import { useAuth } from "../features/auth/AuthContext";
 import { useCart } from "../features/cart/CartContext";
@@ -365,7 +365,7 @@ export default function CheckoutPage() {
                   <TextField label="Adresse détaillée" value={addressDraft.streetAddress} onChange={(value) => setAddressDraft((current) => ({ ...current, streetAddress: value }))} placeholder="Avenue, numéro ou repère" required t={t} />
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <TextField label="Repère (facultatif)" value={addressDraft.landmark} onChange={(value) => setAddressDraft((current) => ({ ...current, landmark: value }))} placeholder="Près du marché" t={t} />
-                    <TextField label="Téléphone (facultatif)" value={addressDraft.phoneNumber} onChange={(value) => setAddressDraft((current) => ({ ...current, phoneNumber: value }))} type="tel" autoComplete="tel" t={t} />
+                    <PhoneField label="Téléphone (facultatif)" value={addressDraft.phoneNumber} onChange={(value) => setAddressDraft((current) => ({ ...current, phoneNumber: value }))} defaultCountryCode={addressDraft.countryCode || "CD"} t={t} />
                   </div>
                   <Button type="button" loading={addressLoading} disabled={addressLoading || !addressDraft.countryCode || !addressDraft.streetAddress.trim()} onClick={handleSaveAddress}>
                     Enregistrer cette adresse

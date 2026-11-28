@@ -15,6 +15,7 @@ from django.utils import timezone
 from kombu.exceptions import OperationalError
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 
 from .models import EmailVerificationToken, PasswordResetToken, PhoneOTP, User
 from .tasks import (
@@ -160,6 +161,7 @@ class MeSerializer(UserSerializer):
 
     class Meta(UserSerializer.Meta):
         fields = UserSerializer.Meta.fields + [
+            "phone_number",
             "full_name",
             "first_name",
             "last_name",
@@ -180,6 +182,7 @@ class UserUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = [
+            "phone_number",
             "first_name",
             "last_name",
             "avatar_url",
@@ -195,6 +198,11 @@ class UserUpdateSerializer(serializers.ModelSerializer):
             "theme_preference",
         ]
 
+    def update(self, instance, validated_data):
+        if validated_data.get("phone_number", instance.phone_number) != instance.phone_number:
+            instance.is_phone_verified = False
+        return super().update(instance, validated_data)
+
     def validate_seller_type(self, value):
         allowed = {User.SellerType.INDIVIDUAL, User.SellerType.PROFESSIONAL}
         if value not in allowed:
@@ -203,6 +211,8 @@ class UserUpdateSerializer(serializers.ModelSerializer):
 
 
 class RegisterSerializer(serializers.ModelSerializer):
+    email = serializers.EmailField()
+    username = serializers.SlugField(max_length=50)
     password = serializers.CharField(write_only=True, validators=[validate_password])
     password_confirm = serializers.CharField(write_only=True)
     seller_type = serializers.ChoiceField(
@@ -242,6 +252,18 @@ class RegisterSerializer(serializers.ModelSerializer):
                 {"seller_type": "Type de vendeur invalide."}
             )
         return attrs
+
+    def validate_email(self, value):
+        value = value.lower()
+        if User.objects.filter(email__iexact=value).exists():
+            raise serializers.ValidationError("Un compte utilise déjà cette adresse e-mail.")
+        return value
+
+    def validate_username(self, value):
+        value = value.lower()
+        if User.objects.filter(username__iexact=value).exists():
+            raise serializers.ValidationError("Ce nom d'utilisateur est déjà utilisé.")
+        return value
 
     def create(self, validated_data):
         password = validated_data.pop("password")
@@ -416,6 +438,42 @@ class PhoneOTPVerifySerializer(serializers.Serializer):
         return user
 
 
+def _revoke_refresh_tokens(user):
+    for token in OutstandingToken.objects.filter(user=user).iterator():
+        BlacklistedToken.objects.get_or_create(token=token)
+
+
+def _get_password_reset_token(email, code):
+    error = serializers.ValidationError({"code": "Code invalide ou expiré."})
+    user = User.objects.filter(email__iexact=email).first()
+    if not user:
+        raise error
+
+    reset_token = (
+        PasswordResetToken.objects.filter(user=user, is_used=False)
+        .order_by("-created_at")
+        .first()
+    )
+    if not reset_token or not reset_token.is_valid():
+        raise error
+
+    code_matches = (
+        len(code) == 6
+        and code.isdigit()
+        and secrets.compare_digest(reset_token.code, code)
+    )
+    if not code_matches:
+        PasswordResetToken.objects.filter(
+            pk=reset_token.pk,
+            is_used=False,
+            attempts__lt=PasswordResetToken.MAX_ATTEMPTS,
+            expires_at__gt=timezone.now(),
+        ).update(attempts=F("attempts") + 1)
+        raise error
+
+    return reset_token
+
+
 class PasswordResetRequestSerializer(serializers.Serializer):
     """Ne révèle jamais si l'e-mail existe ou non (évite l'énumération de comptes)."""
 
@@ -427,9 +485,14 @@ class PasswordResetRequestSerializer(serializers.Serializer):
             user = User.objects.get(email__iexact=email)
         except User.DoesNotExist:
             return
-        token = PasswordResetToken.objects.create(
-            user=user, expires_at=timezone.now() + timedelta(hours=1)
-        )
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=user.pk)
+            PasswordResetToken.objects.filter(user=user, is_used=False).update(
+                is_used=True
+            )
+            token = PasswordResetToken.objects.create(
+                user=user, expires_at=timezone.now() + timedelta(hours=1)
+            )
         task_args = (str(user.id), str(token.code))
         if settings.DEBUG or settings.CELERY_TASK_ALWAYS_EAGER:
             send_password_reset_email_task.run(*task_args)
@@ -442,68 +505,47 @@ class PasswordResetRequestSerializer(serializers.Serializer):
 
 class PasswordResetCodeVerifySerializer(serializers.Serializer):
     email = serializers.EmailField()
-    code = serializers.CharField(max_length=6)
+    code = serializers.CharField()
 
     def validate(self, attrs):
-        if not attrs["code"].isdigit():
-            raise serializers.ValidationError(
-                {"code": "Le code doit contenir 6 chiffres."}
-            )
-
-        try:
-            user = User.objects.get(email__iexact=attrs["email"])
-        except User.DoesNotExist:
-            raise serializers.ValidationError({"code": "Code invalide ou expiré."})
-
-        reset_token = (
-            PasswordResetToken.objects.filter(user=user, code=attrs["code"])
-            .order_by("-created_at")
-            .first()
-        )
-        if not reset_token or not reset_token.is_valid():
-            raise serializers.ValidationError(
-                {"code": "Code invalide ou expiré. Demandez un nouveau code."}
-            )
-
+        _get_password_reset_token(attrs["email"], attrs["code"])
         return attrs
 
 
 class PasswordResetConfirmSerializer(serializers.Serializer):
     email = serializers.EmailField()
-    code = serializers.CharField(max_length=6)
+    code = serializers.CharField()
     new_password = serializers.CharField(
         write_only=True, validators=[validate_password]
     )
 
     def validate(self, attrs):
-        if not attrs["code"].isdigit():
-            raise serializers.ValidationError(
-                {"code": "Le code doit contenir 6 chiffres."}
-            )
-
-        try:
-            user = User.objects.get(email__iexact=attrs["email"])
-        except User.DoesNotExist:
-            raise serializers.ValidationError({"code": "Code invalide ou expiré."})
-
-        reset_token = (
-            PasswordResetToken.objects.filter(user=user, code=attrs["code"])
-            .order_by("-created_at")
-            .first()
-        )
-        if not reset_token or not reset_token.is_valid():
-            raise serializers.ValidationError(
-                {"code": "Code invalide ou expiré. Demandez un nouveau code."}
-            )
-        self.reset_token = reset_token
+        self.reset_token = _get_password_reset_token(attrs["email"], attrs["code"])
         return attrs
 
     def save(self):
-        user = self.reset_token.user
-        user.set_password(self.validated_data["new_password"])
-        user.save(update_fields=["password"])
-        self.reset_token.is_used = True
-        self.reset_token.save(update_fields=["is_used"])
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=self.reset_token.user_id)
+            reset_token = (
+                PasswordResetToken.objects.select_for_update()
+                .filter(user=user, is_used=False)
+                .order_by("-created_at")
+                .first()
+            )
+            code = self.validated_data["code"]
+            if (
+                not reset_token
+                or not reset_token.is_valid()
+                or not secrets.compare_digest(reset_token.code, code)
+            ):
+                raise serializers.ValidationError(
+                    {"code": "Code invalide ou expiré."}
+                )
+            user.set_password(self.validated_data["new_password"])
+            user.save(update_fields=["password"])
+            reset_token.is_used = True
+            reset_token.save(update_fields=["is_used"])
+            _revoke_refresh_tokens(user)
         return user
 
 
@@ -616,6 +658,8 @@ class ChangePasswordSerializer(serializers.Serializer):
 
     def save(self):
         user = self.context["request"].user
-        user.set_password(self.validated_data["new_password"])
-        user.save(update_fields=["password"])
+        with transaction.atomic():
+            user.set_password(self.validated_data["new_password"])
+            user.save(update_fields=["password"])
+            _revoke_refresh_tokens(user)
         return user

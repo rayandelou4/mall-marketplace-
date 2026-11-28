@@ -156,19 +156,3 @@ class CanUploadDocuments(permissions.BasePermission):
         
         return True
 
-
-class IsSystemOrAdmin(permissions.BasePermission):
-    """
-    Permission pour les actions système ou admin.
-    
-    Utilisé pour les tâches automatiques et les endpoints internes.
-    """
-    
-    def has_permission(self, request, view):
-        # Les tâches système peuvent être authentifiées avec un token spécial
-        system_token = request.META.get('HTTP_X_SYSTEM_TOKEN')
-        if system_token and system_token == 'SYSTEM_TOKEN_SECRET':
-            return True
-        
-        # Les admins peuvent aussi accéder
-        return request.user.is_authenticated and request.user.is_staff

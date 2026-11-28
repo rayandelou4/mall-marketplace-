@@ -77,6 +77,8 @@ class ModerationAPITests(TestCase):
 
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(response.data["seller"]["username"], self.seller.username)
+        self.assertIsNone(response.data["review_notes"])
+        self.assertEqual(response.data["action_history"], [])
         self.assertFalse(self.product.is_suspended)
 
         repeat_response = self.client.post(
@@ -206,6 +208,8 @@ class ModerationAPITests(TestCase):
             format="json",
         )
         self.assertEqual(decision_response.status_code, 200, decision_response.content)
+        self.assertEqual(decision_response.data["review_notes"], "Signalement non fondé.")
+        self.assertEqual(decision_response.data["action_history"][-1]["actor__username"], staff.username)
         self.assertTrue(
             self.product.reports.get(id=report_id).history.filter(actor=staff).exists()
         )
@@ -273,6 +277,8 @@ class ModerationAPITests(TestCase):
             format="json",
         )
         self.assertEqual(created.status_code, 201, created.content)
+        self.assertIsNone(created.data["review_notes"])
+        self.assertEqual(created.data["case_history"], [])
         dispute_id = created.data["id"]
         review_url = f"/api/v1/moderation/disputes/{dispute_id}/review/"
 
@@ -306,6 +312,9 @@ class ModerationAPITests(TestCase):
         self.assertEqual(response.data["status"], "resolved")
         self.assertEqual(response.data["resolution"], "Remboursement validé.")
         self.assertEqual(len(response.data["case_history"]), 2)
+        self.assertEqual(response.data["review_notes"], "Remboursement validé.")
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.Status.PENDING)
 
     def test_buyer_can_open_dispute_on_own_order(self):
         self.client.force_authenticate(self.buyer)
@@ -317,6 +326,24 @@ class ModerationAPITests(TestCase):
 
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(response.data["order"], str(self.order.id))
+        self.assertEqual(response.data["seller"], str(self.seller.id))
+
+        self.client.force_authenticate(self.seller)
+        seller_list = self.client.get("/api/v1/moderation/disputes/")
+        self.assertEqual(seller_list.status_code, 200, seller_list.content)
+        self.assertEqual([item["id"] for item in seller_list.data["results"]], [response.data["id"]])
+        self.assertEqual(
+            self.client.get(f"/api/v1/moderation/disputes/{response.data['id']}/").status_code,
+            200,
+        )
+
+        self.client.force_authenticate(self.buyer)
+        duplicate = self.client.post(
+            "/api/v1/moderation/disputes/",
+            {"order_id": str(self.order.id), "reason": "other", "description": "Autre motif."},
+            format="json",
+        )
+        self.assertEqual(duplicate.status_code, 400, duplicate.content)
 
     def test_ordinary_report_does_not_auto_suspend_product(self):
         self.client.force_authenticate(self.buyer)
@@ -454,6 +481,7 @@ class ModerationAPITests(TestCase):
         self.assertEqual(reviewed.data["status"], "valid")
 
     def test_admin_can_suspend_and_restore_an_account_with_history(self):
+        detail_url = f"/api/v1/moderation/accounts/{self.seller.id}/"
         url = f"/api/v1/moderation/accounts/{self.seller.id}/suspension/"
         staff = User.objects.create_user(
             email="account-staff@mall.test",
@@ -462,9 +490,25 @@ class ModerationAPITests(TestCase):
             password="Staff123!",
             is_staff=True,
         )
+        self.client.force_authenticate(self.buyer)
+        self.assertEqual(self.client.get(detail_url).status_code, 403)
+
         self.client.force_authenticate(staff)
+        self.assertEqual(self.client.get(detail_url).status_code, 403)
         forbidden = self.client.post(url, {"suspended": True, "reason": "Fraude."}, format="json")
         self.assertEqual(forbidden.status_code, 403)
+
+        staff.user_permissions.add(
+            Permission.objects.get(content_type__app_label="accounts", codename="view_user")
+        )
+        self.client.force_authenticate(User.objects.get(pk=staff.pk))
+        detail = self.client.get(detail_url)
+        self.assertEqual(detail.status_code, 200, detail.content)
+        self.assertEqual(detail.data["email"], self.seller.email)
+        self.assertEqual(
+            self.client.post(url, {"suspended": True, "reason": "Fraude."}, format="json").status_code,
+            403,
+        )
 
         self.client.force_authenticate(self.admin)
         missing_reason = self.client.post(url, {"suspended": True, "reason": " "}, format="json")

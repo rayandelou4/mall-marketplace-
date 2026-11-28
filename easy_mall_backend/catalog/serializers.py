@@ -20,9 +20,9 @@ from .models import (
 )
 
 
-def _public_seller_city(product):
-    location = getattr(product.seller, "public_location", None)
-    preference = getattr(product.seller, "location_preference", None)
+def _public_seller_city(seller):
+    location = getattr(seller, "public_location", None)
+    preference = getattr(seller, "location_preference", None)
     if (
         location is None
         or not location.is_active
@@ -40,9 +40,9 @@ def _public_seller_city(product):
     return location.locality.name
 
 
-def _public_seller_country(product):
-    location = getattr(product.seller, "public_location", None)
-    preference = getattr(product.seller, "location_preference", None)
+def _public_seller_country(seller):
+    location = getattr(seller, "public_location", None)
+    preference = getattr(seller, "location_preference", None)
     if location is None or not location.is_active or (preference is not None and not preference.show_country):
         return ""
     return location.country.name
@@ -136,7 +136,7 @@ class ProductComparisonSerializer(serializers.ModelSerializer):
         return image.image_url if image else None
 
     def get_city(self, obj):
-        return _public_seller_city(obj)
+        return _public_seller_city(obj.seller)
 
     def get_shipping_cost_known(self, obj):
         return obj.shipping_cost > 0
@@ -185,6 +185,7 @@ class ProductListSerializer(serializers.ModelSerializer):
             "category",
             "category_name",
             "stock_quantity",
+            "pending_expiration_hours",
             "variants",
             "sale_method",
             "city",
@@ -215,7 +216,7 @@ class ProductListSerializer(serializers.ModelSerializer):
         return location.display_name if location is not None and location.is_active else ""
 
     def get_city(self, obj):
-        return _public_seller_city(obj)
+        return _public_seller_city(obj.seller)
 
 
 class ProductDetailSerializer(serializers.ModelSerializer):
@@ -261,6 +262,7 @@ class ProductDetailSerializer(serializers.ModelSerializer):
             "city",
             "country",
             "stock_quantity",
+            "pending_expiration_hours",
             "variants",
             "shipping_cost",
             "sale_method",
@@ -298,10 +300,10 @@ class ProductDetailSerializer(serializers.ModelSerializer):
         return location.display_name if location is not None and location.is_active else ""
 
     def get_city(self, obj):
-        return _public_seller_city(obj)
+        return _public_seller_city(obj.seller)
 
     def get_country(self, obj):
-        return _public_seller_country(obj)
+        return _public_seller_country(obj.seller)
 
 
 class ProductCreateUpdateSerializer(serializers.ModelSerializer):
@@ -339,6 +341,7 @@ class ProductCreateUpdateSerializer(serializers.ModelSerializer):
             "city",
             "country",
             "stock_quantity",
+            "pending_expiration_hours",
             "expected_stock_quantity",
             "variants",
             "shipping_cost",
@@ -627,8 +630,8 @@ class SellerFavoriteSerializer(serializers.ModelSerializer):
     seller_avatar_url = serializers.URLField(
         source="seller.avatar_url", read_only=True, allow_null=True
     )
-    city = serializers.CharField(source="seller.city", read_only=True)
-    country = serializers.CharField(source="seller.country", read_only=True)
+    city = serializers.SerializerMethodField()
+    country = serializers.SerializerMethodField()
     average_rating = serializers.DecimalField(
         source="seller.average_rating", max_digits=3, decimal_places=2, read_only=True
     )
@@ -655,6 +658,12 @@ class SellerFavoriteSerializer(serializers.ModelSerializer):
         if SellerFavorite.objects.filter(user=request.user, seller=value).exists():
             raise serializers.ValidationError("Ce vendeur est déjà dans vos favoris.")
         return value
+
+    def get_city(self, obj):
+        return _public_seller_city(obj.seller)
+
+    def get_country(self, obj):
+        return _public_seller_country(obj.seller)
 
     def create(self, validated_data):
         return SellerFavorite.objects.create(

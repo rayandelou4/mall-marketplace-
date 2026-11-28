@@ -18,6 +18,7 @@ from rest_framework.response import Response
 from notifications.services import notify_moderation_event
 
 from accounts.models import User
+from orders.models import Order
 
 from .models import AccountModerationAction, Dispute, DisputeMessage, MessageReport, ModerationAction, ProductReport
 from .serializers import (
@@ -51,6 +52,23 @@ class IsModerationAdmin(permissions.BasePermission):
         return action == "create"
 
 
+class IsAccountModerationAdmin(IsModerationAdmin):
+    """Require staff status and the matching model permission for account data."""
+
+    def has_permission(self, request, view):
+        if not request.user.is_authenticated:
+            return False
+
+        required_permission = getattr(view, "admin_permissions", {}).get(
+            getattr(view, "action", None)
+        )
+        return bool(
+            required_permission
+            and request.user.is_staff
+            and request.user.has_perm(required_permission)
+        )
+
+
 @method_decorator(never_cache, name="dispatch")
 class ProductReportViewSet(
     mixins.ListModelMixin,
@@ -80,7 +98,10 @@ class ProductReportViewSet(
         serializer = self.get_serializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         report = serializer.save()
-        return Response(ProductReportSerializer(report).data, status=status.HTTP_201_CREATED)
+        return Response(
+            ProductReportSerializer(report, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
+        )
 
     @action(detail=True, methods=["post"], url_path="decide")
     def decide(self, request, pk=None):
@@ -144,7 +165,7 @@ class ProductReportViewSet(
             }[decision],
             details=reason,
         )
-        return Response(ProductReportSerializer(report).data)
+        return Response(ProductReportSerializer(report, context={"request": request}).data)
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -247,6 +268,8 @@ class DisputeViewSet(
         dispute.status = Dispute.Status.UNDER_REVIEW
         dispute.appealed_at = timezone.now()
         dispute.resolved_at = None
+        dispute.order.status = Order.Status.DISPUTED
+        dispute.order.save(update_fields=["status"])
         dispute.case_history = [
             *(dispute.case_history or []),
             {"actor": request.user.username, "status": "appealed", "at": dispute.appealed_at.isoformat(), "message": message.body},
@@ -320,6 +343,14 @@ class DisputeViewSet(
             "resolved_at", "case_history", "updated_at",
             "appeal_deadline", "refund_status", "refund_amount", "refund_reference",
         ])
+
+        if next_status in {Dispute.Status.RESOLVED, Dispute.Status.REJECTED, Dispute.Status.CLOSED}:
+            if dispute.previous_order_status:
+                dispute.order.status = dispute.previous_order_status
+                dispute.order.save(update_fields=["status"])
+        else:
+            dispute.order.status = Order.Status.DISPUTED
+            dispute.order.save(update_fields=["status"])
 
         DisputeMessage.objects.create(
             dispute=dispute,
@@ -411,8 +442,11 @@ class MessageReportViewSet(
 
 @method_decorator(never_cache, name="dispatch")
 class AccountModerationViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSet):
-    permission_classes = [IsModerationAdmin]
-    admin_permissions = {"suspension": "accounts.change_user"}
+    permission_classes = [IsAccountModerationAdmin]
+    admin_permissions = {
+        "retrieve": "accounts.view_user",
+        "suspension": "accounts.change_user",
+    }
     serializer_class = ModeratedAccountSerializer
 
     def get_queryset(self):

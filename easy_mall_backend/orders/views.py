@@ -4,14 +4,14 @@ Vues de l'app `orders`.
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import F
+from django.shortcuts import get_object_or_404
 from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from accounts.models import User
 from notifications.models import Notification
 from notifications.services import notify
+from .services import record_order_delivery_stats
 from payments.services import release_order_payment
 from promotions.services import award_order_points
 
@@ -129,29 +129,7 @@ class OrderViewSet(
         order.status = Order.Status.DELIVERED
         order.save(update_fields=["status"])
         award_order_points(order)
-        User.objects.filter(pk__in=seller_ids).update(total_sales=F("total_sales") + 1)
-        if order.checkout_group_id:
-            from .models import CheckoutGroup
-
-            checkout_group = CheckoutGroup.objects.select_for_update().get(
-                pk=order.checkout_group_id
-            )
-            unfinished_orders = checkout_group.orders.exclude(
-                status__in=[Order.Status.DELIVERED, Order.Status.CANCELLED]
-            )
-            has_delivered_order = checkout_group.orders.filter(
-                status=Order.Status.DELIVERED
-            ).exists()
-            if not checkout_group.buyer_purchase_counted and not unfinished_orders.exists() and has_delivered_order:
-                checkout_group.buyer_purchase_counted = True
-                checkout_group.save(update_fields=["buyer_purchase_counted"])
-                User.objects.filter(pk=order.buyer_id).update(
-                    total_purchases=F("total_purchases") + 1
-                )
-        else:
-            User.objects.filter(pk=order.buyer_id).update(
-                total_purchases=F("total_purchases") + 1
-            )
+        record_order_delivery_stats(order, seller_ids=seller_ids)
         for seller in User.objects.filter(pk__in=seller_ids):
             notify(
                 seller,
@@ -200,8 +178,12 @@ class SellerSalesViewSet(
     @transaction.atomic
     def mark_shipped(self, request, pk=None):
         """Le vendeur signale l'expédition d'une ligne livrée à l'acheteur."""
-        item = self.get_queryset().select_for_update().get(pk=pk)
-        order = Order.objects.select_for_update().get(pk=item.order_id)
+        item = get_object_or_404(
+            self.get_queryset().select_for_update(of=("self",)), pk=pk
+        )
+        order = get_object_or_404(
+            Order.objects.select_for_update(of=("self",)), pk=item.order_id
+        )
         if order.payment_method != Order.PaymentMethod.CASH:
             return Response(
                 {"detail": "Le signalement d'expédition est réservé aux commandes en espèces."},

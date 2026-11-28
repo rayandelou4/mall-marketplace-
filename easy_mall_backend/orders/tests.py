@@ -1,13 +1,17 @@
+import json
 from types import SimpleNamespace
+from datetime import timedelta
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.test import TestCase
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
 from catalog.models import Category, Product, ProductVariant
-from payments.models import Payment, PaymentProvider
+from payments.models import Payment, PaymentProvider, Wallet
 from payments.serializers import PaymentInitiateSerializer
 from notifications.models import Notification
 from localization.models import Country, PrivateAddress
@@ -20,6 +24,24 @@ from .serializers import (
     OrderDetailSerializer,
     OrderItemSerializer,
 )
+from .tasks import expire_pending_orders
+from payments.tasks import release_expired_escrows
+
+
+class TestPaymentAdapter:
+    def verify_webhook(self, *, raw_body, headers):
+        return headers.get("X-Test-Signature") == "valid"
+
+    def parse_webhook(self, *, raw_body, headers):
+        self.raw_body = raw_body
+        return json.loads(raw_body)
+
+    def verify_transaction(self, *, external_reference):
+        event = json.loads(self.raw_body)
+        return event["verified"]
+
+    def initialize_payment(self, *, payment, return_url):
+        return {"external_reference": "provider-reference"}
 
 
 class OrderCheckoutTests(TestCase):
@@ -64,17 +86,80 @@ class OrderCheckoutTests(TestCase):
         self.assertTrue(serializer.is_valid(), serializer.errors)
         return serializer.save()
 
+    def test_seller_cannot_buy_own_listing(self):
+        serializer = OrderCreateSerializer(
+            data={
+                "shipping_address": "Adresse test",
+                "items": [{"product_id": str(self.product.pk), "quantity": 1}],
+            },
+            context={"request": SimpleNamespace(user=self.seller)},
+        )
+
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("propre annonce", str(serializer.errors))
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock_quantity, 5)
+
+    def test_inactive_seller_listing_cannot_be_purchased(self):
+        self.seller.is_active = False
+        self.seller.save(update_fields=["is_active"])
+        serializer = OrderCreateSerializer(
+            data={
+                "shipping_address": "Adresse test",
+                "items": [{"product_id": str(self.product.pk), "quantity": 1}],
+            },
+            context={"request": self.request},
+        )
+
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("vendeur", str(serializer.errors).lower())
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock_quantity, 5)
+
     def test_order_total_includes_shipping_once_per_product_line(self):
         order = self.create_order([{"product_id": str(self.product.pk), "quantity": 2}])
 
         self.assertEqual(order.currency, "USD")
         self.assertEqual(order.total_amount, 23)
+        self.assertEqual(self.product.pending_expiration_hours, 48)
+        self.assertAlmostEqual(
+            (order.pending_expires_at - order.created_at).total_seconds(),
+            48 * 60 * 60,
+            delta=1,
+        )
         self.product.refresh_from_db()
         self.assertEqual(self.product.stock_quantity, 3)
         movement = StockMovement.objects.get(
             product=self.product, movement_type=StockMovement.MovementType.SALE
         )
         self.assertEqual(movement.quantity_delta, -2)
+
+    def test_pending_order_expires_and_restores_stock(self):
+        self.product.pending_expiration_hours = 6
+        self.product.save(update_fields=["pending_expiration_hours"])
+        order = self.create_order([{"product_id": str(self.product.pk), "quantity": 1}])
+
+        self.assertAlmostEqual(
+            (order.pending_expires_at - order.created_at).total_seconds(),
+            6 * 60 * 60,
+            delta=1,
+        )
+        order.pending_expires_at = timezone.now() - timedelta(seconds=1)
+        order.save(update_fields=["pending_expires_at"])
+
+        self.assertEqual(expire_pending_orders(), 1)
+
+        order.refresh_from_db()
+        self.product.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.CANCELLED)
+        self.assertEqual(self.product.stock_quantity, 5)
+        self.assertTrue(
+            StockMovement.objects.filter(
+                order=order,
+                movement_type=StockMovement.MovementType.CANCELLATION,
+                quantity_delta=1,
+            ).exists()
+        )
 
     def test_single_item_cannot_be_sold_twice_and_cancellation_restores_it(self):
         self.product.stock_quantity = 1
@@ -560,6 +645,137 @@ class OrderCheckoutTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         release_payment.assert_called_once()
+
+    @override_settings(PAYMENTS_MODE="online")
+    def test_online_receipt_releases_escrow_and_updates_buyer_and_seller_counts(self):
+        order = self.create_order([{"product_id": str(self.product.pk), "quantity": 1}])
+        order.status = Order.Status.PAID
+        order.save(update_fields=["status"])
+        provider = PaymentProvider.objects.create(
+            code=PaymentProvider.Code.MPESA,
+            provider_type=PaymentProvider.ProviderType.MOBILE_MONEY,
+        )
+        payment = Payment.objects.create(
+            order=order,
+            provider=provider,
+            amount=order.total_amount,
+            currency=order.currency,
+            status=Payment.Status.HELD_ESCROW,
+            transaction_reference="internal-order-payment",
+        )
+        payment.escrow_release_at = timezone.now() + timedelta(days=7)
+        payment.save(update_fields=["escrow_release_at"])
+        client = APIClient()
+        client.force_authenticate(user=self.buyer)
+
+        response = client.post(
+            f"/api/v1/orders/orders/{order.pk}/confirm_receipt/", {}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        payment.refresh_from_db()
+        order.refresh_from_db()
+        self.buyer.refresh_from_db()
+        self.seller.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.COMPLETED)
+        self.assertEqual(order.status, Order.Status.DELIVERED)
+        self.assertEqual(self.buyer.total_purchases, 1)
+        self.assertEqual(self.seller.total_sales, 1)
+        self.assertEqual(Wallet.objects.get(user=self.seller).balance, Decimal("12.35"))
+
+    def test_expired_escrow_task_releases_payment_and_records_delivery(self):
+        order = self.create_order([{"product_id": str(self.product.pk), "quantity": 1}])
+        order.status = Order.Status.PAID
+        order.save(update_fields=["status"])
+        provider = PaymentProvider.objects.create(
+            code=PaymentProvider.Code.MPESA,
+            provider_type=PaymentProvider.ProviderType.MOBILE_MONEY,
+        )
+        payment = Payment.objects.create(
+            order=order,
+            provider=provider,
+            amount=order.total_amount,
+            currency=order.currency,
+            status=Payment.Status.HELD_ESCROW,
+            transaction_reference="expired-order-payment",
+            escrow_release_at=timezone.now() - timedelta(seconds=1),
+        )
+
+        self.assertEqual(release_expired_escrows(), 1)
+
+        payment.refresh_from_db()
+        order.refresh_from_db()
+        self.buyer.refresh_from_db()
+        self.seller.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.COMPLETED)
+        self.assertEqual(order.status, Order.Status.DELIVERED)
+        self.assertEqual(self.buyer.total_purchases, 1)
+        self.assertEqual(self.seller.total_sales, 1)
+
+    @override_settings(PAYMENTS_MODE="online")
+    def test_signed_webhook_verifies_provider_transaction_before_marking_paid(self):
+        order = self.create_order([{"product_id": str(self.product.pk), "quantity": 1}])
+        provider = PaymentProvider.objects.create(
+            code=PaymentProvider.Code.MPESA,
+            provider_type=PaymentProvider.ProviderType.MOBILE_MONEY,
+            adapter_path="orders.tests.TestPaymentAdapter",
+        )
+        payment = Payment.objects.create(
+            order=order,
+            provider=provider,
+            amount=order.total_amount,
+            currency=order.currency,
+            transaction_reference="private-transaction-reference",
+            external_reference="provider-reference",
+        )
+        payload = {
+            "event_id": "event-1",
+            "external_reference": payment.external_reference,
+            "transaction_reference": payment.transaction_reference,
+            "verified": {
+                "status": "successful",
+                "external_reference": payment.external_reference,
+                "transaction_reference": payment.transaction_reference,
+                "amount": str(payment.amount),
+                "currency": payment.currency,
+            },
+        }
+        client = APIClient()
+        webhook_url = f"/api/v1/payments/webhook/{provider.pk}/"
+
+        rejected = client.post(webhook_url, payload, format="json", HTTP_X_TEST_SIGNATURE="invalid")
+        self.assertEqual(rejected.status_code, 400)
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.PENDING)
+
+        accepted = client.post(webhook_url, payload, format="json", HTTP_X_TEST_SIGNATURE="valid")
+
+        self.assertEqual(accepted.status_code, 200, accepted.content)
+        duplicate = client.post(webhook_url, payload, format="json", HTTP_X_TEST_SIGNATURE="valid")
+        self.assertEqual(duplicate.status_code, 200, duplicate.content)
+        payment.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.HELD_ESCROW)
+        self.assertEqual(order.status, Order.Status.PAID)
+
+    @override_settings(PAYMENTS_MODE="online")
+    def test_online_initiation_fails_closed_without_provider_adapter(self):
+        order = self.create_order([{"product_id": str(self.product.pk), "quantity": 1}])
+        provider = PaymentProvider.objects.create(
+            code=PaymentProvider.Code.MPESA,
+            provider_type=PaymentProvider.ProviderType.MOBILE_MONEY,
+        )
+        client = APIClient()
+        client.force_authenticate(user=self.buyer)
+
+        response = client.post(
+            "/api/v1/payments/initiate/",
+            {"order_id": str(order.pk), "provider_id": str(provider.pk)},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(Payment.objects.filter(order=order).exists())
 
     def test_order_rejects_products_with_different_currencies(self):
         other_product = Product.objects.create(

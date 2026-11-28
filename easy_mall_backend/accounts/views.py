@@ -171,6 +171,8 @@ class PasswordResetRequestView(APIView):
 
 class PasswordResetCodeVerifyView(APIView):
     permission_classes = [permissions.AllowAny]
+    throttle_scope = "password_reset_verify"
+    throttle_classes = [ScopedRateThrottle]
 
     def post(self, request):
         serializer = PasswordResetCodeVerifySerializer(data=request.data)
@@ -180,6 +182,8 @@ class PasswordResetCodeVerifyView(APIView):
 
 class PasswordResetConfirmView(APIView):
     permission_classes = [permissions.AllowAny]
+    throttle_scope = "password_reset_confirm"
+    throttle_classes = [ScopedRateThrottle]
 
     def post(self, request):
         serializer = PasswordResetConfirmSerializer(data=request.data)

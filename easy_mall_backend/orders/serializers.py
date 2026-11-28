@@ -3,11 +3,13 @@ Serializers de l'app `orders`.
 """
 
 import uuid
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.db import transaction
 from django.db.models import F
+from django.utils import timezone
 from rest_framework import serializers
 
 from catalog.models import Product, ProductVariant, StockMovement
@@ -126,6 +128,7 @@ class OrderDetailSerializer(serializers.ModelSerializer):
             "shipping_address",
             "items",
             "created_at",
+            "pending_expires_at",
             "updated_at",
         ]
 
@@ -347,6 +350,14 @@ class OrderCreateSerializer(serializers.Serializer):
         for line_key, quantity in requested_quantities.items():
             product_id, variant_id = line_key
             product = products[product_id]
+            if product.seller_id == self.context["request"].user.pk:
+                raise serializers.ValidationError(
+                    "Vous ne pouvez pas acheter votre propre annonce."
+                )
+            if not product.seller.is_active:
+                raise serializers.ValidationError(
+                    "Le vendeur de cette annonce n'est plus actif."
+                )
             variant = variants.get(variant_id)
             negotiation_id = negotiation_ids.get(line_key)
             negotiation = negotiations.get(negotiation_id)
@@ -494,6 +505,10 @@ class OrderCreateSerializer(serializers.Serializer):
             variant = locked_variants.get(variant_id)
             negotiation_id = negotiation_ids.get(line_key)
             negotiation = locked_negotiations.get(negotiation_id)
+            if not product.seller.is_active:
+                raise serializers.ValidationError(
+                    "Le vendeur de cette annonce n'est plus actif."
+                )
             expected_unit_price, expected_shipping_cost = expected_prices[line_key]
             if (
                 expected_unit_price is not None
@@ -643,6 +658,12 @@ class OrderCreateSerializer(serializers.Serializer):
                     Order.PaymentMethod.MOBILE_MONEY
                     if settings.PAYMENTS_MODE == "online"
                     else Order.PaymentMethod.CASH
+                ),
+                pending_expires_at=timezone.now() + timedelta(
+                    hours=min(
+                        entry["product"].pending_expiration_hours
+                        for entry in seller_entries
+                    )
                 ),
             )
             order_items = []

@@ -10,6 +10,7 @@ import re
 import unicodedata
 
 import django_filters
+from django.db import transaction
 from django.db.models import Case, Count, DecimalField, F, IntegerField, Min, OuterRef, Q, Subquery, Value, When, Window
 from django.db.models.functions import RowNumber
 from django_filters.rest_framework import DjangoFilterBackend
@@ -58,6 +59,19 @@ _STOPWORDS = {
     "ces",
     "à",
 }
+
+
+def _update_favorites_count(product_id, *, increment):
+    count = (
+        F("favorites_count") + 1
+        if increment
+        else Case(
+            When(favorites_count__gt=0, then=F("favorites_count") - 1),
+            default=0,
+            output_field=IntegerField(),
+        )
+    )
+    Product.objects.filter(pk=product_id).update(favorites_count=count)
 
 
 def _significant_words(title):
@@ -455,6 +469,7 @@ class ProductViewSet(viewsets.ModelViewSet):
                 is_suspended=False,
                 status__in=(Product.Status.PUBLISHED, Product.Status.ARCHIVED),
                 moderation_status=Product.ModerationStatus.APPROVED,
+                seller__is_active=True,
             )
             if user.is_authenticated:
                 return queryset.filter(public_products | Q(seller=user))
@@ -527,18 +542,15 @@ class ProductViewSet(viewsets.ModelViewSet):
     def toggle_favorite(self, request, pk=None):
         """Raccourci pratique pour le frontend : POST /products/{id}/toggle_favorite/"""
         product = self.get_object()
-        favorite, created = Favorite.objects.get_or_create(
-            user=request.user, product=product
-        )
-        if not created:
-            favorite.delete()
-            Product.objects.filter(pk=product.pk).update(
-                favorites_count=F("favorites_count") - 1
+        with transaction.atomic():
+            favorite, created = Favorite.objects.get_or_create(
+                user=request.user, product=product
             )
-            return Response({"favorited": False})
-        Product.objects.filter(pk=product.pk).update(
-            favorites_count=F("favorites_count") + 1
-        )
+            if not created:
+                favorite.delete()
+                _update_favorites_count(product.pk, increment=False)
+                return Response({"favorited": False})
+            _update_favorites_count(product.pk, increment=True)
         return Response({"favorited": True})
 
     @action(
@@ -669,6 +681,17 @@ class FavoriteViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         return Favorite.objects.filter(user=self.request.user).select_related("product")
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        favorite = serializer.save()
+        _update_favorites_count(favorite.product_id, increment=True)
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        product_id = instance.product_id
+        instance.delete()
+        _update_favorites_count(product_id, increment=False)
 
 
 class SellerFavoriteViewSet(viewsets.ModelViewSet):

@@ -9,7 +9,6 @@ migration (impossible de changer de modèle utilisateur après coup sans
 opération lourde).
 """
 
-import random
 import secrets
 import string
 import uuid
@@ -17,6 +16,7 @@ from datetime import timedelta
 
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
+from django.db.models.functions import Lower
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
@@ -40,7 +40,8 @@ class UserManager(BaseUserManager):
         if not phone_number:
             raise ValueError(_("Le numéro de téléphone est obligatoire."))
 
-        email = self.normalize_email(email)
+        email = self.normalize_email(email).lower()
+        username = username.lower()
         user = self.model(
             email=email,
             phone_number=phone_number,
@@ -164,6 +165,15 @@ class User(AbstractBaseUser, PermissionsMixin):
         indexes = [
             models.Index(fields=["city", "country"]),
         ]
+        constraints = [
+            models.UniqueConstraint(Lower("email"), name="users_email_lower_uniq"),
+            models.UniqueConstraint(Lower("username"), name="users_username_lower_uniq"),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.email = self.email.lower()
+        self.username = self.username.lower()
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.username or self.email
@@ -256,16 +266,23 @@ class PasswordResetToken(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
     is_used = models.BooleanField(default=False)
+    attempts = models.PositiveSmallIntegerField(default=0)
+
+    MAX_ATTEMPTS = 5
 
     class Meta:
         db_table = "password_reset_tokens"
 
     def save(self, *args, **kwargs):
         if not self.code:
-            self.code = "".join(random.choices(string.digits, k=6))
+            self.code = "".join(secrets.choice(string.digits) for _ in range(6))
         if not self.expires_at:
             self.expires_at = timezone.now() + timedelta(hours=1)
         super().save(*args, **kwargs)
 
     def is_valid(self):
-        return not self.is_used and timezone.now() < self.expires_at
+        return (
+            not self.is_used
+            and self.attempts < self.MAX_ATTEMPTS
+            and timezone.now() < self.expires_at
+        )

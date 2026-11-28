@@ -21,6 +21,12 @@ class UserAdmin(admin.ModelAdmin):
     exclude = ["password"]
     readonly_fields = ["date_joined", "last_login", "average_rating", "total_sales", "total_purchases"]
 
+    def get_readonly_fields(self, request, obj=None):
+        readonly_fields = super().get_readonly_fields(request, obj)
+        if request.user.is_superuser:
+            return readonly_fields
+        return (*readonly_fields, "is_superuser", "is_staff", "groups", "user_permissions")
+
 
 admin.site.register(EmailVerificationToken)
 admin.site.register(PhoneOTP)

@@ -293,6 +293,7 @@ from decimal import Decimal
 
 from django.contrib.auth.models import Permission
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.management import call_command
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.test import TestCase
@@ -400,6 +401,34 @@ class SellerVerificationTests(TestCase):
         with self.assertRaises(DjangoValidationError):
             self.make_request()
 
+    def test_purge_expires_inactive_drafts_and_deletes_their_documents(self):
+        verification_request = self.make_request()
+        document = self.make_document(verification_request)
+        storage = document.file.storage
+        file_name = document.file.name
+        self.assertTrue(storage.exists(file_name))
+
+        VerificationRequest.objects.filter(pk=verification_request.pk).update(
+            updated_at=timezone.now() - timedelta(days=31)
+        )
+        call_command("purge_verification_documents")
+
+        verification_request.refresh_from_db()
+        self.assertEqual(
+            verification_request.status, VerificationRequestStatus.EXPIRED
+        )
+        self.assertFalse(
+            VerificationDocument.objects.filter(pk=document.pk).exists()
+        )
+        self.assertFalse(storage.exists(file_name))
+        self.assertTrue(
+            CertificationAuditLog.objects.filter(
+                request=verification_request,
+                action=CertificationAuditLog.ActionType.REQUEST_EXPIRED,
+                details__reason="draft_timeout",
+            ).exists()
+        )
+
     def test_document_download_requires_explicit_permission(self):
         verification_request = self.make_request()
         document = self.make_document(verification_request)
@@ -483,6 +512,64 @@ class SellerVerificationTests(TestCase):
         )
         self.assertEqual(response.status_code, 403)
         self.assertFalse(SellerCertification.objects.filter(user=self.user).exists())
+
+    def test_seller_cannot_update_request_after_submission(self):
+        verification_request = self.make_request(
+            status=VerificationRequestStatus.PENDING
+        )
+        self.client.force_authenticate(self.user)
+        endpoint = f"/api/v1/seller-verification/requests/{verification_request.id}/"
+
+        patch_response = self.client.patch(
+            endpoint,
+            {"target_level": VerificationLevel.LEVEL_2_IDENTITY_VERIFIED},
+            format="json",
+        )
+        put_response = self.client.put(
+            endpoint,
+            {
+                "verification_type": VerificationType.IDENTITY_DOCUMENT,
+                "target_level": VerificationLevel.LEVEL_2_IDENTITY_VERIFIED,
+            },
+            format="json",
+        )
+
+        self.assertEqual(patch_response.status_code, 400)
+        self.assertEqual(put_response.status_code, 400)
+        verification_request.refresh_from_db()
+        self.assertEqual(verification_request.status, VerificationRequestStatus.PENDING)
+
+    def test_level_three_approval_rejects_identity_only_documents(self):
+        self.user.seller_type = User.SellerType.PROFESSIONAL
+        self.user.save(update_fields=["seller_type"])
+        verification_request = self.make_request(
+            status=VerificationRequestStatus.PENDING
+        )
+        verification_request.verification_type = VerificationType.BUSINESS_REGISTRATION
+        verification_request.target_level = VerificationLevel.LEVEL_3_BUSINESS_VERIFIED
+        verification_request.save(update_fields=["verification_type", "target_level"])
+        self.make_document(verification_request)
+        reviewer = self.make_user("admin@example.test", is_staff=True)
+        permission = Permission.objects.get(
+            content_type__app_label="seller_verification",
+            codename="change_verificationrequest",
+        )
+        reviewer.user_permissions.add(permission)
+        self.client.force_authenticate(reviewer)
+
+        response = self.client.post(
+            f"/api/v1/seller-verification/admin/verification-requests/{verification_request.id}/review/",
+            {"decision": "approve"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            SellerCertification.objects.filter(
+                user=self.user,
+                level=VerificationLevel.LEVEL_3_BUSINESS_VERIFIED,
+            ).exists()
+        )
 
     def test_authorized_review_grants_identity_certification_and_audit(self):
         verification_request = self.make_request(

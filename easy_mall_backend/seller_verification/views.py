@@ -193,6 +193,18 @@ class VerificationRequestViewSet(
         """Retourne uniquement les demandes de l'utilisateur connecté."""
         return VerificationRequest.objects.filter(user=self.request.user)
 
+    def perform_update(self, serializer):
+        with transaction.atomic():
+            verification_request = VerificationRequest.objects.select_for_update().get(
+                pk=serializer.instance.pk, user=self.request.user
+            )
+            if verification_request.status != VerificationRequestStatus.DRAFT:
+                raise APIValidationError(
+                    {"detail": "Seules les demandes en brouillon peuvent être modifiées."}
+                )
+            serializer.instance = verification_request
+            serializer.save()
+
     def perform_create(self, serializer):
         """Crée une demande avec l'utilisateur connecté comme propriétaire."""
         try:
@@ -506,17 +518,60 @@ class AdminVerificationRequestViewSet(viewsets.ReadOnlyModelViewSet):
                     status=status.HTTP_409_CONFLICT,
                 )
             if decision == "approve":
+                allowed_document_types = {
+                    VerificationLevel.LEVEL_2_IDENTITY_VERIFIED: {
+                        "identity",
+                        "passport",
+                        "national_id",
+                        "drivers_license",
+                    },
+                    VerificationLevel.LEVEL_3_BUSINESS_VERIFIED: {
+                        "business_registration",
+                        "tax_id",
+                        "business_location",
+                        "business_activity",
+                    },
+                }.get(verification_request.target_level)
+                allowed_verification_types = {
+                    VerificationLevel.LEVEL_2_IDENTITY_VERIFIED: {
+                        VerificationType.IDENTITY_DOCUMENT,
+                    },
+                    VerificationLevel.LEVEL_3_BUSINESS_VERIFIED: {
+                        VerificationType.BUSINESS_REGISTRATION,
+                        VerificationType.BUSINESS_LOCATION,
+                        VerificationType.BUSINESS_ACTIVITY_PROOF,
+                    },
+                }
+                user = verification_request.user
                 if (
-                    not verification_request.documents.filter(
-                        is_valid_format=True
-                    ).exists()
-                    or verification_request.documents.filter(
-                        is_valid_format=False
+                    allowed_document_types is None
+                    or verification_request.verification_type
+                    not in allowed_verification_types.get(
+                        verification_request.target_level, set()
+                    )
+                    or not user.is_email_verified
+                    or (
+                        verification_request.target_level
+                        == VerificationLevel.LEVEL_3_BUSINESS_VERIFIED
+                        and user.seller_type != User.SellerType.PROFESSIONAL
+                    )
+                ):
+                    return Response(
+                        {"detail": "Le niveau ou le type de vérification est invalide."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                documents = verification_request.documents.all()
+                if (
+                    not documents.filter(is_valid_format=True).exists()
+                    or documents.filter(is_valid_format=False).exists()
+                    or documents.exclude(
+                        document_type__in=allowed_document_types
                     ).exists()
                 ):
                     return Response(
                         {
-                            "detail": "La demande doit contenir au moins une pièce valide et aucune pièce invalide."
+                            "detail": "La demande doit contenir des pièces valides correspondant au niveau demandé."
                         },
                         status=status.HTTP_400_BAD_REQUEST,
                     )

@@ -3,6 +3,13 @@ from django.test import override_settings
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
+from .serializers import PaymentSerializer
+
+
+class PaymentSerializerTests(APITestCase):
+    def test_internal_transaction_reference_is_not_exposed(self):
+        self.assertNotIn("transaction_reference", PaymentSerializer().fields)
+
 
 class PaymentModeTests(APITestCase):
     @override_settings(PAYMENTS_MODE="cash")
@@ -30,6 +37,20 @@ class PaymentModeTests(APITestCase):
         self.assertEqual(
             response.data["detail"],
             "Le paiement en ligne n'est pas encore disponible.",
+        )
+
+    @override_settings(PAYMENTS_MODE="online")
+    def test_unsigned_legacy_confirmation_endpoint_cannot_confirm_payment(self):
+        response = self.client.post(
+            reverse("payments:webhook-confirm"),
+            {"transaction_reference": "buyer-known-reference"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.data["detail"],
+            "Un fournisseur de paiement doit être spécifié.",
         )
 
         response = self.client.post(reverse("payments:webhook-confirm"), {}, format="json")

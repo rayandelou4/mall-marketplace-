@@ -207,6 +207,11 @@ class Product(models.Model):
     country = models.CharField(_("pays"), max_length=100)
 
     stock_quantity = models.PositiveIntegerField(_("stock disponible"), default=1)
+    pending_expiration_hours = models.PositiveIntegerField(
+        _("durée de réservation en attente (heures)"),
+        default=48,
+        validators=[MinValueValidator(1)],
+    )
     shipping_cost = models.DecimalField(
         _("frais de livraison"), max_digits=10, decimal_places=2, default=0
     )

@@ -15,6 +15,11 @@ from orders.models import Order
 from .models import AccountModerationAction, Dispute, DisputeMessage, MessageReport, ModerationAction, ProductReport
 
 
+def _request_user_is_staff(serializer):
+    request = serializer.context.get("request")
+    return bool(request and request.user.is_staff)
+
+
 class ProductReportSerializer(serializers.ModelSerializer):
     product_id = serializers.UUIDField(source="product.id", read_only=True)
     seller_username = serializers.CharField(source="seller.username", read_only=True)
@@ -22,6 +27,7 @@ class ProductReportSerializer(serializers.ModelSerializer):
     reporter_username = serializers.CharField(source="reporter.username", read_only=True)
     reason_display = serializers.CharField(source="get_reason_display", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    review_notes = serializers.SerializerMethodField()
     action_history = serializers.SerializerMethodField()
 
     class Meta:
@@ -35,7 +41,12 @@ class ProductReportSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_action_history(self, obj):
+        if not _request_user_is_staff(self):
+            return []
         return list(obj.history.values("id", "action", "details", "created_at", "actor__username"))
+
+    def get_review_notes(self, obj):
+        return obj.review_notes if _request_user_is_staff(self) else None
 
 
 class ProductReportCreateSerializer(serializers.Serializer):
@@ -102,6 +113,8 @@ class DisputeSerializer(serializers.ModelSerializer):
     seller_is_suspended = serializers.BooleanField(source="seller.is_suspended", read_only=True)
     raised_by_username = serializers.CharField(source="raised_by.username", read_only=True)
     raised_by_is_suspended = serializers.BooleanField(source="raised_by.is_suspended", read_only=True)
+    case_history = serializers.SerializerMethodField()
+    review_notes = serializers.SerializerMethodField()
     can_view_private_evidence = serializers.SerializerMethodField()
     evidence_view = serializers.SerializerMethodField()
     messages = serializers.SerializerMethodField()
@@ -118,6 +131,12 @@ class DisputeSerializer(serializers.ModelSerializer):
             "can_view_private_evidence", "evidence_view", "created_at", "updated_at", "resolved_at",
         ]
         read_only_fields = fields
+
+    def get_case_history(self, obj):
+        return obj.case_history if _request_user_is_staff(self) else []
+
+    def get_review_notes(self, obj):
+        return obj.review_notes if _request_user_is_staff(self) else None
 
     def get_can_view_private_evidence(self, obj):
         user = self.context.get("request").user
@@ -177,6 +196,8 @@ class DisputeCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError("Cette commande ne contient aucun article.")
         if order.status in {Order.Status.CANCELLED, Order.Status.REFUNDED}:
             raise serializers.ValidationError("Un litige ne peut pas être ouvert sur une commande annulée ou remboursée.")
+        if order.disputes.exists():
+            raise serializers.ValidationError("Un litige existe déjà pour cette commande.")
 
         self.order = order
         return value
@@ -184,13 +205,16 @@ class DisputeCreateSerializer(serializers.Serializer):
     @transaction.atomic
     def save(self):
         request = self.context["request"]
-        order = self.order
+        order = Order.objects.select_for_update().get(pk=self.order.pk)
+        if order.disputes.exists():
+            raise serializers.ValidationError({"order_id": "Un litige existe déjà pour cette commande."})
         seller = order.items.select_related("seller").order_by("seller_id").first().seller
 
         dispute = Dispute.objects.create(
             order=order,
             seller=seller,
             raised_by=request.user,
+            previous_order_status=order.status,
             reason=self.validated_data["reason"],
             description=self.validated_data.get("description", ""),
             evidence=[

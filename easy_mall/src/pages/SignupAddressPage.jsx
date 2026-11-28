@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { SiteHeader } from "../components/layout/SiteHeader";
 import { SiteFooter } from "../components/layout/SiteFooter";
-import { AreaField, Button, TextField } from "../components/ui/FormControls";
+import { AreaField, PhoneField, Button, TextField } from "../components/ui/FormControls";
 import { SectionHeading } from "../components/ui/StatusBlocks";
 import { useAuth } from "../features/auth/AuthContext";
 import { useTheme } from "../features/theme/ThemeContext";
@@ -123,7 +123,7 @@ export default function SignupAddressPage() {
           />
           <TextField label="Adresse détaillée" value={address.streetAddress} onChange={(value) => update("streetAddress", value)} placeholder="Avenue, numéro ou repère" required maxLength={255} t={t} />
           <TextField label="Repère (facultatif)" value={address.landmark} onChange={(value) => update("landmark", value)} placeholder="Près du marché" maxLength={255} t={t} />
-          <TextField label="Téléphone (facultatif)" value={address.phoneNumber} onChange={(value) => update("phoneNumber", value)} type="tel" autoComplete="tel" t={t} />
+          <PhoneField label="Téléphone (facultatif)" value={address.phoneNumber} onChange={(value) => update("phoneNumber", value)} defaultCountryCode={address.countryCode || "CD"} t={t} />
           <Button type="submit" loading={loading} disabled={loading || !address.countryCode || !address.streetAddress.trim()}>
             Enregistrer mon adresse
           </Button>

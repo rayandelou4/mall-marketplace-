@@ -29,7 +29,7 @@ function flattenCategories(items) {
 
 const EMPTY_FORM = {
   item_type: "product", title: "", description: "", category: "", price: "", currency: "USD", price_unit: "fixed", condition: "bon_etat",
-  city: "", country: "", stock_quantity: 1, shipping_cost: 0, sale_method: "delivery", status: "draft",
+  city: "", country: "", stock_quantity: 1, pending_expiration_hours: 48, shipping_cost: 0, sale_method: "delivery", status: "draft",
   image_1: "", image_2: "", image_3: "", variants: [],
 };
 
@@ -147,6 +147,7 @@ export default function ListingFormPage() {
           city: p.city,
           country: p.country,
           stock_quantity: p.stock_quantity,
+          pending_expiration_hours: p.pending_expiration_hours || 48,
           variants: (p.variants || []).map((variant) => ({
             ...variant,
             attributesText: Object.entries(variant.attributes || {}).map(([key, value]) => `${key}=${value}`).join(", "),
@@ -277,6 +278,7 @@ export default function ListingFormPage() {
           ? form.variants.reduce((total, variant) => total + Number(variant.stock_quantity || 0), 0)
           : Number(form.stock_quantity)
         : 1,
+      pending_expiration_hours: Number(form.pending_expiration_hours),
       ...(form.item_type === "product" && form.variants.length > 0 ? {
         variants: form.variants.map((variant) => ({
           ...(variant.id ? { id: variant.id } : {}),
@@ -465,6 +467,16 @@ export default function ListingFormPage() {
                     Stock total : {form.variants.reduce((total, variant) => total + Number(variant.stock_quantity || 0), 0)} unité(s)
                   </p>
                 )}
+                <TextField
+                  label="Durée avant expiration de la commande (heures)"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={form.pending_expiration_hours}
+                  onChange={update("pending_expiration_hours")}
+                  required
+                  t={t}
+                />
                 {form.variants.map((variant, index) => (
                   <div key={variant.id || `variant-${index}`} className={cx("grid grid-cols-1 gap-3 rounded-xl border p-3 sm:grid-cols-[1fr_1fr_8rem_auto]", t.border, t.cardBg)}>
                     <TextField label="Variante" value={variant.label} onChange={(value) => updateVariant(index, "label", value)} required t={t} />

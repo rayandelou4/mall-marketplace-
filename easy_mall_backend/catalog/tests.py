@@ -1,9 +1,12 @@
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.test import override_settings
 from django.urls import reverse
 from rest_framework.test import APITestCase
 from rest_framework.exceptions import ValidationError
 
 from notifications.models import Notification, NotificationPreference
+from localization.models import AdministrativeArea, Country, SellerLocationPreference, SellerPublicLocation
 
 from .models import Category, Favorite, Product, ProductActivity, ProductIdentity, SavedSearch, SellerFavorite, StockMovement
 from .serializers import ProductCreateUpdateSerializer
@@ -59,6 +62,21 @@ class ProductVisibilityTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["count"], 1)
         self.assertEqual(response.data["results"][0]["id"], str(product.id))
+
+    def test_inactive_seller_products_are_hidden_from_public_catalog_and_detail(self):
+        product = self.create_product(Product.Status.PUBLISHED)
+        self.seller.is_active = False
+        self.seller.save(update_fields=["is_active"])
+        self.client.force_authenticate(self.other_user)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 0)
+        detail_response = self.client.get(
+            reverse("catalog:product-detail", kwargs={"pk": product.pk})
+        )
+        self.assertEqual(detail_response.status_code, 404)
 
     def test_listing_category_type_must_match_item_type(self):
         service_category = Category.objects.create(
@@ -261,6 +279,62 @@ class ProductCatalogFilterTests(APITestCase):
         )
 
 
+class FavoriteCounterTests(APITestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.buyer = User.objects.create_user(
+            email="counter-buyer@example.com",
+            phone_number="+243900000020",
+            username="counter-buyer",
+            password="password123",
+        )
+        self.seller = User.objects.create_user(
+            email="counter-seller@example.com",
+            phone_number="+243900000021",
+            username="counter-seller",
+            password="password123",
+        )
+        self.product = Product.objects.create(
+            seller=self.seller,
+            category=Category.objects.create(name="Favoris"),
+            title="Produit favori",
+            description="Annonce de test",
+            price="10.00",
+            city="Kinshasa",
+            country="RDC",
+        )
+        self.url = reverse("catalog:favorite-list")
+        self.client.force_authenticate(self.buyer)
+
+    def test_favorites_endpoint_updates_product_counter_on_create_and_delete(self):
+        response = self.client.post(
+            self.url, {"product": str(self.product.pk)}, format="json"
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.favorites_count, 1)
+
+        response = self.client.delete(
+            reverse("catalog:favorite-detail", kwargs={"pk": response.data["id"]})
+        )
+        self.assertEqual(response.status_code, 204)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.favorites_count, 0)
+
+    def test_toggle_favorite_never_decrements_counter_below_zero(self):
+        Favorite.objects.create(user=self.buyer, product=self.product)
+        toggle_url = reverse(
+            "catalog:product-toggle-favorite", kwargs={"pk": self.product.pk}
+        )
+
+        response = self.client.post(toggle_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["favorited"])
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.favorites_count, 0)
+
+
 class SellerFavoriteTests(APITestCase):
     def setUp(self):
         User = get_user_model()
@@ -286,7 +360,8 @@ class SellerFavoriteTests(APITestCase):
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["seller_username"], self.seller.username)
-        self.assertEqual(response.data["city"], self.seller.city)
+        self.assertEqual(response.data["city"], "")
+        self.assertEqual(response.data["country"], "")
         favorite_id = response.data["id"]
 
         response = self.client.get(self.url)
@@ -299,6 +374,31 @@ class SellerFavoriteTests(APITestCase):
         )
         self.assertEqual(response.status_code, 204)
         self.assertFalse(SellerFavorite.objects.filter(user=self.buyer).exists())
+
+    def test_favorite_seller_location_obeys_public_location_preferences(self):
+        country = Country.objects.create(code="CD", name="République démocratique du Congo")
+        city = AdministrativeArea.objects.create(
+            country=country,
+            name="Kinshasa",
+            level="city",
+        )
+        SellerPublicLocation.objects.create(
+            user=self.seller,
+            country=country,
+            locality=city,
+            precision="city",
+        )
+        SellerLocationPreference.objects.create(
+            seller=self.seller,
+            show_country=False,
+            show_locality=False,
+        )
+
+        response = self.client.post(self.url, {"seller": str(self.seller.pk)}, format="json")
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["city"], "")
+        self.assertEqual(response.data["country"], "")
 
     def test_user_cannot_favorite_themselves_or_duplicate_a_seller(self):
         self.assertEqual(
@@ -545,6 +645,56 @@ class ProductStockMovementTests(APITestCase):
 
 
 class ProductActivityTests(APITestCase):
+    @override_settings(
+        CACHES={
+            "default": {
+                "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            }
+        },
+        REST_FRAMEWORK={
+            "DEFAULT_THROTTLE_CLASSES": [
+                "rest_framework.throttling.AnonRateThrottle",
+            ],
+            "DEFAULT_THROTTLE_RATES": {"anon": "1/hour"},
+        },
+    )
+    def test_anonymous_product_activity_is_throttled(self):
+        cache.clear()
+        seller = get_user_model().objects.create_user(
+            email="throttle-seller@example.com",
+            phone_number="+243900000098",
+            username="throttle-seller",
+            password="password123",
+        )
+        product = Product.objects.create(
+            seller=seller,
+            category=Category.objects.create(name="Throttle test"),
+            title="Article consulté",
+            description="Test",
+            price="10.00",
+            currency="USD",
+            city="Kinshasa",
+            country="RDC",
+            stock_quantity=1,
+            status=Product.Status.PUBLISHED,
+            moderation_status=Product.ModerationStatus.APPROVED,
+        )
+        url = f"/api/v1/catalog/products/{product.pk}/track_activity/"
+
+        first = self.client.post(url, {
+            "activity_type": "view",
+            "visitor_id": "e220b04a-7fd2-4c12-a7be-f301472a9182",
+            "event_id": "4e2eb623-f19d-4c13-ab24-11baf47cd6ee",
+        }, format="json")
+        second = self.client.post(url, {
+            "activity_type": "view",
+            "visitor_id": "f33bb36e-8ee8-48df-b85b-c9806f12f842",
+            "event_id": "f33bb36e-8ee8-48df-b85b-c9806f12f843",
+        }, format="json")
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 429)
+
     def test_product_view_is_unique_per_visitor(self):
         User = get_user_model()
         seller = User.objects.create_user(

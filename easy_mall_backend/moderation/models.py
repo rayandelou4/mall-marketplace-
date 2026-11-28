@@ -138,6 +138,7 @@ class Dispute(models.Model):
     seller = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
+        null=True,
         related_name="disputes_as_seller",
     )
     raised_by = models.ForeignKey(
@@ -146,6 +147,7 @@ class Dispute(models.Model):
     reason = models.CharField(max_length=40, choices=Reason.choices)
     description = models.TextField(blank=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.OPEN)
+    previous_order_status = models.CharField(max_length=12, blank=True)
     resolution = models.TextField(blank=True)
     handled_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -183,6 +185,15 @@ class Dispute(models.Model):
     class Meta:
         db_table = "disputes"
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["order"],
+                condition=models.Q(
+                    status__in=["open", "waiting_seller", "waiting_buyer", "under_review"]
+                ),
+                name="unique_active_dispute_per_order",
+            ),
+        ]
 
     def __str__(self):
         return f"Litige {self.id} — {self.get_status_display()}"

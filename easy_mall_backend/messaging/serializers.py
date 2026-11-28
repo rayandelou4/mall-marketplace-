@@ -89,7 +89,9 @@ class ConversationSerializer(serializers.ModelSerializer):
     def get_other_phone_number(self, obj):
         request = self.context.get("request")
         other = obj.participants.exclude(user=request.user).select_related("user").first()
-        return other.user.phone_number if other else None
+        if not other or not other.user.show_phone_on_listings:
+            return None
+        return other.user.phone_number
 
     def get_last_message(self, obj):
         request = self.context.get("request")

@@ -3,13 +3,15 @@ Vues de l'app `payments`.
 """
 
 from django.conf import settings
+from django.shortcuts import get_object_or_404
 from rest_framework import generics, permissions, status, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import Payment, PaymentProvider, SupportedMarket, Wallet
+from .provider_service import get_payment_adapter
+from .services import PaymentInitializationUnavailable, process_order_payment_webhook
 from .serializers import (
-    PaymentConfirmSerializer,
     PaymentInitiateSerializer,
     PaymentProviderSerializer,
     PaymentSerializer,
@@ -79,21 +81,38 @@ class PaymentInitiateView(APIView):
             )
         serializer = PaymentInitiateSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
+        adapter = get_payment_adapter(serializer.provider)
+        if adapter is None:
+            raise PaymentInitializationUnavailable()
         payment = serializer.save()
-        # TODO : appeler ici l'adaptateur du fournisseur (`payment.provider.code`)
-        # pour déclencher réellement le paiement (redirection USSD, session Stripe...).
-        return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
+        result = {}
+        if not payment.external_reference:
+            try:
+                result = adapter.initialize_payment(
+                    payment=payment,
+                    return_url=f"{settings.FRONTEND_URL.rstrip('/')}/orders",
+                )
+                if not isinstance(result, dict) or not result.get("external_reference"):
+                    raise ValueError("L'adaptateur doit retourner une référence externe.")
+                payment.external_reference = str(result["external_reference"])[:150]
+                payment.save(update_fields=["external_reference"])
+            except Exception as exc:
+                payment.status = Payment.Status.FAILED
+                payment.metadata = {"initialization_error": type(exc).__name__}
+                payment.save(update_fields=["status", "metadata"])
+                raise PaymentInitializationUnavailable() from exc
+
+        response_data = PaymentSerializer(payment).data
+        response_data.update({
+            key: result[key]
+            for key in ("redirect_url", "instructions", "expires_at")
+            if key in result
+        })
+        return Response(response_data, status=status.HTTP_201_CREATED)
 
 
 class PaymentConfirmView(APIView):
-    """
-    Webhook de confirmation appelé par le fournisseur de paiement (pas par
-    l'acheteur directement).
-
-    ⚠️ Sécurité : en production, remplacer `AllowAny` par une vérification de
-    la signature du webhook (HMAC fourni par le fournisseur) — ne jamais se
-    fier à l'IP ou au corps de la requête seuls pour authentifier un webhook.
-    """
+    """Webhook fournisseur authentifié par l'adaptateur de paiement configuré."""
 
     permission_classes = [permissions.AllowAny]
 
@@ -103,10 +122,24 @@ class PaymentConfirmView(APIView):
                 {"detail": "Le paiement en ligne n'est pas encore disponible."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        serializer = PaymentConfirmSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        payment = serializer.save()
-        return Response(PaymentSerializer(payment).data)
+        provider_id = self.kwargs.get("provider_id")
+        if provider_id is None:
+            return Response(
+                {"detail": "Un fournisseur de paiement doit être spécifié."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        provider = get_object_or_404(PaymentProvider, pk=provider_id, is_active=True)
+        event, _created = process_order_payment_webhook(
+            provider=provider,
+            raw_body=request.body,
+            headers=request.headers,
+        )
+        if event.status != event.Status.PROCESSED:
+            return Response(
+                {"detail": "La notification de paiement n'a pas pu être vérifiée."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response({"status": event.status})
 
 
 class WalletView(APIView):

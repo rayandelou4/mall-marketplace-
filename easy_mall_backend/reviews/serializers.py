@@ -53,8 +53,19 @@ class ReviewCreateSerializer(serializers.Serializer):
         except User.DoesNotExist:
             raise serializers.ValidationError("Utilisateur introuvable.")
 
+        if reviewed_user.pk == request.user.pk:
+            raise serializers.ValidationError("Vous ne pouvez pas vous noter vous-même.")
+
         if not order.items.filter(seller=reviewed_user).exists():
             raise serializers.ValidationError("Cet utilisateur n'est pas vendeur sur cette commande.")
+
+        product_id = attrs.get("product_id")
+        if product_id and not order.items.filter(
+            seller=reviewed_user, product_id=product_id
+        ).exists():
+            raise serializers.ValidationError(
+                "Cet article ne figure pas sur la commande pour ce vendeur."
+            )
 
         if Review.objects.filter(reviewer=request.user, order=order, reviewed_user=reviewed_user).exists():
             raise serializers.ValidationError("Vous avez déjà laissé un avis pour ce vendeur sur cette commande.")

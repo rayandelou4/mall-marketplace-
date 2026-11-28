@@ -42,7 +42,7 @@ class PaymentSerializer(serializers.ModelSerializer):
         model = Payment
         fields = [
             "id", "order", "provider", "amount", "currency", "status",
-            "transaction_reference", "created_at", "confirmed_at", "escrow_release_at",
+            "created_at", "confirmed_at", "escrow_release_at",
         ]
         read_only_fields = fields
 
@@ -106,31 +106,3 @@ class PaymentInitiateSerializer(serializers.Serializer):
         )
 
 
-class PaymentConfirmSerializer(serializers.Serializer):
-    """
-    Confirmation d'un paiement — appelée par le webhook du fournisseur
-    (pas directement par l'acheteur). Place les fonds en escrow (§8).
-    """
-
-    transaction_reference = serializers.CharField()
-
-    def validate_transaction_reference(self, value):
-        try:
-            payment = Payment.objects.select_related("order").get(transaction_reference=value)
-        except Payment.DoesNotExist:
-            raise serializers.ValidationError("Paiement introuvable.")
-        if payment.status != Payment.Status.PENDING:
-            raise serializers.ValidationError("Ce paiement a déjà été traité.")
-        self.payment = payment
-        return value
-
-    @transaction.atomic
-    def save(self):
-        order = Order.objects.select_for_update().get(pk=self.payment.order_id)
-        payment = Payment.objects.select_for_update().get(pk=self.payment.pk)
-        if payment.status != Payment.Status.PENDING or order.status != Order.Status.PENDING:
-            raise serializers.ValidationError("Ce paiement a déjà été traité ou la commande a changé d'état.")
-        payment.mark_held_escrow()
-        order.status = Order.Status.PAID
-        order.save(update_fields=["status"])
-        return payment

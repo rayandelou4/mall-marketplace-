@@ -11,6 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -28,8 +29,13 @@ env_file_to_read = backend_env_file if backend_env_file.exists() else workspace_
 if env_file_to_read.exists():
     environ.Env.read_env(env_file_to_read)
 
-SECRET_KEY = env("SECRET_KEY", default="dev-secret-key-change-me-in-production")
 DEBUG = env.bool("DEBUG", default=False)
+SECRET_KEY = env("SECRET_KEY", default="")
+if not SECRET_KEY:
+    if DEBUG:
+        SECRET_KEY = "dev-secret-key-change-me-in-production"
+    else:
+        raise ImproperlyConfigured("SECRET_KEY must be set when DEBUG is False.")
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
 REDIS_URL = env("REDIS_URL", default="redis://localhost:6379/0")  # partagé par Celery et Channels
 PAYMENTS_MODE = env("PAYMENTS_MODE", default="cash")
@@ -147,6 +153,21 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
+PRIVATE_VERIFICATION_STORAGE = env("PRIVATE_VERIFICATION_STORAGE", default="local").lower()
+PRIVATE_MEDIA_ROOT = env.path(
+    "PRIVATE_MEDIA_ROOT", default=BASE_DIR.parent / "private_uploads"
+)
+PRIVATE_MEDIA_BUCKET = env("PRIVATE_MEDIA_BUCKET", default="")
+PRIVATE_MEDIA_LOCATION = env("PRIVATE_MEDIA_LOCATION", default="verification")
+AWS_S3_REGION_NAME = env("AWS_S3_REGION_NAME", default=None)
+AWS_S3_ENDPOINT_URL = env("AWS_S3_ENDPOINT_URL", default=None)
+AWS_S3_ADDRESSING_STYLE = env("AWS_S3_ADDRESSING_STYLE", default="auto")
+VERIFICATION_DRAFT_EXPIRY_DAYS = env.int("VERIFICATION_DRAFT_EXPIRY_DAYS", default=30)
+if not DEBUG and PRIVATE_VERIFICATION_STORAGE != "s3":
+    raise ImproperlyConfigured(
+        "Production requires PRIVATE_VERIFICATION_STORAGE=s3 and a private persistent bucket."
+    )
+
 # Cloudinary (upload direct côté frontend / stockage distant si activé plus tard)
 CLOUDINARY_CLOUD_NAME = env("CLOUDINARY_CLOUD_NAME", default="")
 CLOUDINARY_API_KEY = env("CLOUDINARY_API_KEY", default="")
@@ -174,14 +195,22 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",  # sûr par défaut ; chaque vue précise déjà le sien
     ],
+    "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
     "DEFAULT_THROTTLE_RATES": {
+        "anon": "100/hour",
+        "user": "1000/hour",
         # Scopes utilisés via ScopedRateThrottle dans accounts/views.py
         "register": "5/hour",
         "login": "10/hour",
         "otp": "5/hour",
         "password_reset": "5/hour",
+        "password_reset_verify": "10/hour",
+        "password_reset_confirm": "5/hour",
         "email_resend": "5/hour",
         "email_verify": "10/hour",
         "verification_request": "5/hour",
@@ -229,6 +258,18 @@ CELERY_BEAT_SCHEDULE = {
     "expire-price-negotiations": {
         "task": "negotiations.expire_stale_negotiations",
         "schedule": 60.0,
+    },
+    "expire-pending-orders": {
+        "task": "orders.expire_pending_orders",
+        "schedule": 60.0,
+    },
+    "release-expired-escrows": {
+        "task": "payments.release_expired_escrows",
+        "schedule": 900.0,
+    },
+    "purge-verification-documents": {
+        "task": "seller_verification.purge_verification_documents",
+        "schedule": 3600.0,
     },
 }
 

@@ -4,7 +4,7 @@ import { CheckCircle2, Mail } from "lucide-react";
 import { SiteHeader } from "../components/layout/SiteHeader";
 import { SiteFooter } from "../components/layout/SiteFooter";
 import { SectionHeading } from "../components/ui/StatusBlocks";
-import { AreaField, TextField, PasswordField, Button, Alert } from "../components/ui/FormControls";
+import { AreaField, TextField, PhoneField, PasswordField, Button, Alert } from "../components/ui/FormControls";
 import { useTheme } from "../features/theme/ThemeContext";
 import { useAuth } from "../features/auth/AuthContext";
 import { updateProfile, changePassword } from "../features/profile/api";
@@ -48,6 +48,7 @@ export default function SettingsPage() {
     shop_logo_url: user?.shop_logo_url || "",
     shop_cover_url: user?.shop_cover_url || "",
     show_phone_on_listings: Boolean(user?.show_phone_on_listings),
+    phone_number: user?.phone_number || "",
   });
   const [profileError, setProfileError] = useState(null);
   const [profileNotice, setProfileNotice] = useState(null);
@@ -280,6 +281,7 @@ export default function SettingsPage() {
             </label>
             <AreaField label="Province / région" value={form.city} onChange={update("city")} areas={areas} placeholder="Choisir une suggestion ou saisir une région" maxLength={100} t={t} />
           </div>
+          <PhoneField label="Téléphone" value={form.phone_number} onChange={update("phone_number")} defaultCountryCode={selectedCountryCode || "CD"} required t={t} />
           <Button type="submit" loading={savingProfile || uploadingAvatar} disabled={uploadingAvatar}>Enregistrer le profil</Button>
         </form>
 

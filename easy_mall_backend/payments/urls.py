@@ -20,4 +20,5 @@ urlpatterns = [
     path("history/", views.PaymentListView.as_view(), name="history"),
     path("initiate/", views.PaymentInitiateView.as_view(), name="initiate"),
     path("webhook/confirm/", views.PaymentConfirmView.as_view(), name="webhook-confirm"),
+    path("webhook/<uuid:provider_id>/", views.PaymentConfirmView.as_view(), name="webhook-provider"),
 ]
