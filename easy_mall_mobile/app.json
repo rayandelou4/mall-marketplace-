@@ -1,0 +1,49 @@
+{
+  "expo": {
+    "name": "Mall",
+    "slug": "easy-mall-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "scheme": "mall",
+    "splash": {
+      "backgroundColor": "#4F46E5",
+      "resizeMode": "contain"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "cd.mall.mobile",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Mall utilise l'appareil photo pour photographier vos annonces, justificatifs et pièces de litige.",
+        "NSPhotoLibraryUsageDescription": "Mall accède à vos photos pour illustrer vos annonces, votre boutique et vos messages.",
+        "NSMicrophoneUsageDescription": "Mall utilise le microphone pour enregistrer des messages vocaux dans la messagerie."
+      }
+    },
+    "android": {
+      "package": "cd.mall.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#4F46E5"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_MEDIA_IMAGES"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Mall accède à vos photos pour ajouter des images aux annonces et messages.",
+          "cameraPermission": "Mall utilise la caméra pour photographier vos articles."
+        }
+      ],
+      [
+        "expo-av",
+        {
+          "microphonePermission": "Mall utilise le microphone pour envoyer des messages vocaux."
+        }
+      ]
+    ]
+  }
+}
