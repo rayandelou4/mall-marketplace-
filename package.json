@@ -1,0 +1,43 @@
+{
+  "name": "easy_mall",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "build": "vite build easy_mall",
+    "lint": "eslint -c easy_mall/eslint.config.js easy_mall/src",
+    "start": "NODE_ENV=production node server.js"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "axios": "^1.17.0",
+    "bcryptjs": "^2.4.3",
+    "country-list": "^2.4.1",
+    "express": "^4.21.2",
+    "libphonenumber-js": "^1.13.16",
+    "lucide-react": "^1.31.0",
+    "multer": "^1.4.5-lts.1",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "react-icons": "^5.7.0",
+    "react-router-dom": "^7.9.1",
+    "tailwindcss": "^4.3.3",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.36.0",
+    "@types/react": "^19.1.16",
+    "@types/react-dom": "^19.1.9",
+    "@vitejs/plugin-react": "^5.0.4",
+    "babel-plugin-react-compiler": "^19.1.0-rc.3",
+    "eslint": "^9.36.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.22",
+    "globals": "^16.4.0",
+    "vite": "npm:rolldown-vite@7.1.14"
+  },
+  "overrides": {
+    "vite": "npm:rolldown-vite@7.1.14"
+  }
+}

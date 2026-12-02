@@ -27,7 +27,7 @@ function formatDate(value) {
 
 export default function DisputesPage() {
   const { t } = useTheme();
-  const { isAuthenticated } = useAuth();
+  const { user, isAuthenticated } = useAuth();
   const navigate = useNavigate();
   const [state, setState] = useState({ loading: true, error: null, items: [] });
   const [formState, setFormState] = useState({ disputeId: null, kind: null });
@@ -78,7 +78,7 @@ export default function DisputesPage() {
         ) : (
           <div className="mt-6 flex flex-col gap-5">
             {items.map((dispute) => {
-              const isBuyer = dispute.raised_by_username === useAuth().user?.username;
+              const isBuyer = dispute.raised_by_username === user?.username;
               const isFinal = ["resolved", "rejected", "closed"].includes(dispute.status);
               const currentForm = formState.disputeId === dispute.id ? formState.kind : null;
               return (

@@ -1,1 +1,0 @@
-django-storages[s3]>=1.14.4,<2.0
