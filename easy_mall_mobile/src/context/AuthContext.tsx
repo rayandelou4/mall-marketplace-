@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import {
   fetchMeApi,
+  googleLoginApi,
   loginApi,
   logoutApi,
   registerApi,
@@ -22,6 +23,10 @@ interface AuthContextValue {
   loading: boolean;
   isAuthenticated: boolean;
   login: (identifier: string, password: string) => Promise<User>;
+  loginWithGoogle: (payload: { id_token?: string; access_token?: string }) => Promise<{
+    user: User;
+    is_new_user?: boolean;
+  }>;
   register: (payload: Record<string, unknown>) => Promise<User>;
   verifyEmail: (email: string, code: string) => Promise<{ detail: string }>;
   resendVerification: (email: string) => Promise<{ detail: string }>;
@@ -75,6 +80,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return data.user;
   }
 
+  async function loginWithGoogle(payload: { id_token?: string; access_token?: string }) {
+    const data = await googleLoginApi(payload);
+    await setSessionTokens({ access: data.access, refresh: data.refresh });
+    setUser(data.user);
+    if (data.user?.theme_preference === "dark" || data.user?.theme_preference === "light") {
+      setTheme(data.user.theme_preference);
+    }
+    return { user: data.user, is_new_user: data.is_new_user };
+  }
+
   async function register(payload: Record<string, unknown>): Promise<User> {
     const data = await registerApi(payload);
     return data.user;
@@ -123,6 +138,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loading,
         isAuthenticated: Boolean(user),
         login,
+        loginWithGoogle,
         register,
         verifyEmail,
         resendVerification,

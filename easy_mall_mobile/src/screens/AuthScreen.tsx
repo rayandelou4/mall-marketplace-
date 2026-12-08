@@ -13,6 +13,7 @@ import { useNavigation, useRoute, type RouteProp } from "@react-navigation/nativ
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import {
   confirmPasswordResetApi,
+  fetchAuthConfigApi,
   requestPasswordResetApi,
   verifyPasswordResetApi,
 } from "../api/auth";
@@ -75,6 +76,13 @@ export function AuthScreen() {
   const [resetEmail, setResetEmail] = useState("");
   const [resetCode, setResetCode] = useState("");
   const [newResetPassword, setNewResetPassword] = useState("");
+  const [realEmailEnabled, setRealEmailEnabled] = useState(false);
+
+  useEffect(() => {
+    fetchAuthConfigApi()
+      .then((cfg) => setRealEmailEnabled(Boolean(cfg?.real_email_enabled)))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (cooldown <= 0) return undefined;
@@ -139,7 +147,11 @@ export function AuthScreen() {
       });
       setVerifyEmailAddr(regEmail.trim());
       setPendingPassword(regPassword);
-      setInfo("Compte créé ! Saisissez le code reçu (ou 123456 en démo).");
+      setInfo(
+        realEmailEnabled
+          ? "Compte créé ! Saisissez le code à 6 chiffres reçu par e-mail."
+          : "Compte créé ! Saisissez le code reçu (ou 123456 en démo)."
+      );
       setTab("verify");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Inscription impossible.");
@@ -175,7 +187,11 @@ export function AuthScreen() {
       if (forgotStep === 1) {
         await requestPasswordResetApi(resetEmail.trim());
         setForgotStep(2);
-        setInfo("Code envoyé (utilisez 123456 en mode démo).");
+        setInfo(
+          realEmailEnabled
+            ? "Un code de réinitialisation a été envoyé à votre adresse e-mail."
+            : "Code envoyé (utilisez 123456 en mode démo)."
+        );
       } else if (forgotStep === 2) {
         await verifyPasswordResetApi(resetEmail.trim(), resetCode.trim());
         setForgotStep(3);
@@ -342,7 +358,7 @@ export function AuthScreen() {
               required
             />
             <InputField
-              label="Code à 6 chiffres (démo: 123456)"
+              label={realEmailEnabled ? "Code à 6 chiffres" : "Code à 6 chiffres (démo: 123456)"}
               value={verifyCode}
               onChangeText={setVerifyCode}
               keyboardType="numeric"
@@ -378,7 +394,7 @@ export function AuthScreen() {
             ) : null}
             {forgotStep === 2 ? (
               <InputField
-                label="Code de réinitialisation (démo: 123456)"
+                label={realEmailEnabled ? "Code de réinitialisation" : "Code de réinitialisation (démo: 123456)"}
                 value={resetCode}
                 onChangeText={setResetCode}
                 keyboardType="numeric"

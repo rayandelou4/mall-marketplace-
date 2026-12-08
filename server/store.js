@@ -439,7 +439,7 @@ export function createStore() {
       views_count: 112,
       favorites_count: 14,
       images: [
-        { id: createUuid(), image_url: "https://images.unsplash.com/photo-1516035069371-29a1b244cc32?auto=format&fit=crop&w=960&q=80", order: 0, is_primary: true },
+        { id: createUuid(), image_url: "/images/services/service_diverse_design_studio.jpg", order: 0, is_primary: true },
       ],
       variants: [],
       created_at: nowIso(-1 * 86400_000),
@@ -469,7 +469,7 @@ export function createStore() {
       views_count: 89,
       favorites_count: 9,
       images: [
-        { id: createUuid(), image_url: "https://images.unsplash.com/photo-1581092921461-eab62e97a780?auto=format&fit=crop&w=960&q=80", order: 0, is_primary: true },
+        { id: createUuid(), image_url: "/images/services/service_diverse_tech_repair.jpg", order: 0, is_primary: true },
       ],
       variants: [],
       created_at: nowIso(-3 * 86400_000),
@@ -481,8 +481,8 @@ export function createStore() {
       category_id: catBySlug["beaute-coiffure"].id,
       comparison_identity_id: null,
       item_type: "service",
-      title: "Coiffure à domicile & événements",
-      description: "Tresses, coiffures de cérémonie et soins capillaires professionnels sur rendez-vous à Kinshasa.",
+      title: "Coiffure studio, soins & événements",
+      description: "Tresses, brushing, coupe mixte et soins capillaires professionnels en salon ou à domicile sur rendez-vous.",
       price: "45.00",
       currency: "USD",
       price_unit: "fixed",
@@ -499,11 +499,41 @@ export function createStore() {
       views_count: 74,
       favorites_count: 10,
       images: [
-        { id: createUuid(), image_url: "https://images.unsplash.com/photo-1503951914875-452162b0f3f1?auto=format&fit=crop&w=960&q=80", order: 0, is_primary: true },
+        { id: createUuid(), image_url: "/images/services/service_diverse_beauty_salon.jpg", order: 0, is_primary: true },
       ],
       variants: [],
       created_at: nowIso(-5 * 86400_000),
       updated_at: nowIso(-5 * 86400_000),
+    },
+    {
+      id: createUuid(),
+      seller_id: userByName["david_tech"].id,
+      category_id: catBySlug["maison-deco"].id,
+      comparison_identity_id: null,
+      item_type: "service",
+      title: "Conseil déco & aménagement intérieur",
+      description: "Accompagnement personnalisé pour vos travaux, choix de teintes, pose de revêtements et agencement sur mesure.",
+      price: "80.00",
+      currency: "USD",
+      price_unit: "fixed",
+      condition: "",
+      city: "Kinshasa",
+      country: "République démocratique du Congo",
+      stock_quantity: 1,
+      pending_expiration_hours: 48,
+      shipping_cost: "0.00",
+      sale_method: "delivery",
+      status: "published",
+      moderation_status: "approved",
+      is_suspended: false,
+      views_count: 68,
+      favorites_count: 12,
+      images: [
+        { id: createUuid(), image_url: "/images/services/service_diverse_home_craft.jpg", order: 0, is_primary: true },
+      ],
+      variants: [],
+      created_at: nowIso(-2 * 86400_000),
+      updated_at: nowIso(-2 * 86400_000),
     },
   ];
 
@@ -612,5 +642,6 @@ export function createStore() {
     emailVerificationCodes: new Map(), // email -> { code, expiresAt }
     passwordResetCodes: new Map(), // email -> { code, expiresAt }
     blacklistedRefreshTokens: new Set(),
+    messageAttachments: new Map(),
   };
 }

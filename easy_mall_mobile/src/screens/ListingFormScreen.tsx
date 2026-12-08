@@ -18,6 +18,7 @@ import {
   fetchProductDetail,
   updateProduct,
 } from "../api/catalog";
+import { requestListingSuggestions, type ListingSuggestions } from "../api/seller";
 import {
   ChipSelector,
   ErrorBanner,
@@ -31,6 +32,8 @@ import { uploadImageAsset } from "../lib/cloudinary";
 import { useTheme } from "../theme/ThemeContext";
 import type { RootStackParamList } from "../navigation/types";
 import type { Category } from "../types";
+
+const ALLOWED_MOBILE_CONDITIONS = ["neuf", "comme_neuf", "bon_etat", "etat_correct"];
 
 export function ListingFormScreen() {
   const { t } = useTheme();
@@ -56,11 +59,20 @@ export function ListingFormScreen() {
   const [city, setCity] = useState(user?.city || "Kinshasa");
   const [saleMethod, setSaleMethod] = useState<"delivery" | "pickup">("delivery");
   const [shippingCost, setShippingCost] = useState("0");
+  const [isNegotiable, setIsNegotiable] = useState(true);
+  const [minOfferPrice, setMinOfferPrice] = useState("");
+  const [autoAcceptPrice, setAutoAcceptPrice] = useState("");
   const [stockQty, setStockQty] = useState("1");
   const [expectedStock, setExpectedStock] = useState<number | null>(null);
   const [status, setStatus] = useState<"published" | "draft">("published");
   const [images, setImages] = useState<string[]>([]);
+  const [localAssets, setLocalAssets] = useState<Array<{ uri: string; fileName?: string | null; mimeType?: string | null }>>([]);
   const [variants, setVariants] = useState<Array<{ id?: string; label: string; stock_quantity: string }>>([]);
+
+  const [aiNotes, setAiNotes] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiSuggestion, setAiSuggestion] = useState<ListingSuggestions | null>(null);
 
   useEffect(() => {
     fetchCategories()
@@ -86,6 +98,9 @@ export function ListingFormScreen() {
         setCity(p.city || "");
         setSaleMethod(p.sale_method === "pickup" ? "pickup" : "delivery");
         setShippingCost(String(p.shipping_cost || "0"));
+        setIsNegotiable(p.is_negotiable !== false);
+        setMinOfferPrice(p.min_offer_price != null ? String(p.min_offer_price) : "");
+        setAutoAcceptPrice(p.auto_accept_price != null ? String(p.auto_accept_price) : "");
         setStockQty(String(p.stock_quantity ?? 1));
         setExpectedStock(p.stock_quantity ?? null);
         setStatus(p.status === "draft" ? "draft" : "published");
@@ -126,7 +141,7 @@ export function ListingFormScreen() {
   }
 
   async function handleAddImage() {
-    if (images.length >= 3) {
+    if (images.length + localAssets.length >= 3) {
       Alert.alert("Limite atteinte", "Maximum 3 photos par annonce.");
       return;
     }
@@ -138,11 +153,73 @@ export function ListingFormScreen() {
       base64: true,
     });
     if (res.canceled || !res.assets[0]) return;
+    const asset = res.assets[0];
+    setLocalAssets((prev) => [...prev, { uri: asset.uri, fileName: asset.fileName, mimeType: asset.mimeType }].slice(0, 3));
     try {
-      const url = await uploadImageAsset(res.assets[0]);
+      const url = await uploadImageAsset(asset);
       setImages((prev) => [...prev, url].slice(0, 3));
+    } catch {
+      // Keep local asset available for AI suggestions even if external image upload isn't set up.
+    }
+  }
+
+  async function handleGenerateAi() {
+    if (!aiNotes.trim() && localAssets.length === 0 && images.length === 0 && !title.trim()) {
+      setAiError("Ajoutez une courte note ou une photo pour générer votre annonce.");
+      return;
+    }
+    setAiLoading(true);
+    setAiError(null);
+    setAiSuggestion(null);
+    try {
+      let data: ListingSuggestions;
+      if (localAssets.length > 0) {
+        const formData = new FormData();
+        localAssets.slice(0, 3).forEach((asset, idx) => {
+          formData.append("images", {
+            uri: asset.uri,
+            name: asset.fileName || `photo_${idx + 1}.jpg`,
+            type: asset.mimeType || "image/jpeg",
+          } as unknown as Blob);
+        });
+        if (aiNotes.trim()) formData.append("notes", aiNotes.trim());
+        formData.append("item_type", itemType);
+        if (title.trim()) formData.append("title", title.trim());
+        if (description.trim()) formData.append("description", description.trim());
+        if (categoryId) formData.append("category_id", categoryId);
+        data = await requestListingSuggestions(formData);
+      } else {
+        data = await requestListingSuggestions({
+          image_urls: images.filter((u) => u.startsWith("https://")),
+          notes: aiNotes.trim(),
+          item_type: itemType,
+          title: title.trim(),
+          description: description.trim(),
+          category_id: categoryId || null,
+        });
+      }
+      setAiSuggestion(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload photo impossible.");
+      setAiError(err instanceof Error ? err.message : "Assistant d'annonce indisponible.");
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  function handleApplyAi() {
+    if (!aiSuggestion) return;
+    const nextType = aiSuggestion.item_type === "service" ? "service" : "product";
+    setItemType(nextType);
+    if (aiSuggestion.title) setTitle(aiSuggestion.title);
+    if (aiSuggestion.description) setDescription(aiSuggestion.description);
+    if (aiSuggestion.category_id && categories.some((c) => c.id === aiSuggestion.category_id)) {
+      setCategoryId(aiSuggestion.category_id);
+    }
+    if (nextType === "product" && aiSuggestion.condition) {
+      const mapped = aiSuggestion.condition === "satisfaisant" ? "etat_correct" : aiSuggestion.condition;
+      if (ALLOWED_MOBILE_CONDITIONS.includes(mapped)) {
+        setCondition(mapped);
+      }
     }
   }
 
@@ -166,6 +243,11 @@ export function ListingFormScreen() {
       country: user?.country || "République démocratique du Congo",
       sale_method: itemType === "product" ? saleMethod : "delivery",
       shipping_cost: itemType === "product" && saleMethod === "delivery" ? Number(shippingCost || 0) : 0,
+      is_negotiable: itemType === "product" ? isNegotiable : false,
+      min_offer_price:
+        itemType === "product" && isNegotiable && minOfferPrice.trim() ? Number(minOfferPrice) : null,
+      auto_accept_price:
+        itemType === "product" && isNegotiable && autoAcceptPrice.trim() ? Number(autoAcceptPrice) : null,
       stock_quantity: itemType === "service" ? 1 : Number(stockQty || 1),
       status,
       images,
@@ -198,6 +280,11 @@ export function ListingFormScreen() {
     }
   }
 
+  const displayPreviews = images.length > 0 ? images : localAssets.map((a) => a.uri);
+  const filteredCategories = categories.filter(
+    (c) => !c.category_type || c.category_type === itemType
+  );
+
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: t.pageBg }}
@@ -207,11 +294,80 @@ export function ListingFormScreen() {
       <SectionHeader
         eyebrow="Vendeur"
         title={isEditing ? "Modifier l'annonce" : "Nouvelle annonce"}
+        subtitle="Rédigez vous-même ou laissez l'assistant pré-remplir les champs."
       />
       <ErrorBanner message={error} />
 
+      {/* Top AI Pre-fill Card */}
+      <View style={[styles.card, { backgroundColor: t.cardBg, borderColor: t.border, marginBottom: 14 }]}>
+        <View style={styles.aiHeader}>
+          <Ionicons name="sparkles-outline" size={18} color={t.accent} />
+          <Text style={[styles.aiTitle, { color: t.textPrimary }]}>Pré-remplir avec l&apos;IA</Text>
+        </View>
+        <Text style={[styles.aiSub, { color: t.textMuted }]}>
+          Écrivez une phrase ou ajoutez une photo, puis appliquez la proposition en 1 clic.
+        </Text>
+
+        <InputField
+          label="Note rapide"
+          value={aiNotes}
+          onChangeText={setAiNotes}
+          placeholder="Ex. Baskets Nike taille 42 neuves à Kinshasa"
+        />
+
+        <View style={{ flexDirection: "row", gap: 10 }}>
+          <View style={{ flex: 1 }}>
+            <PrimaryButton
+              title={displayPreviews.length > 0 ? `Photos (${displayPreviews.length})` : "Ajouter photo"}
+              variant="secondary"
+              icon="camera-outline"
+              onPress={handleAddImage}
+            />
+          </View>
+          <View style={{ flex: 1.4 }}>
+            <PrimaryButton
+              title={aiLoading ? "Rédaction..." : "Générer"}
+              icon="sparkles-outline"
+              loading={aiLoading}
+              disabled={aiLoading}
+              onPress={handleGenerateAi}
+            />
+          </View>
+        </View>
+
+        {aiError ? (
+          <View style={{ marginTop: 10 }}>
+            <ErrorBanner message={aiError} />
+          </View>
+        ) : null}
+
+        {aiSuggestion ? (
+          <View style={[styles.suggestionBox, { borderTopColor: t.border }]}>
+            <Text style={[styles.suggestionLabel, { color: t.textPrimary }]}>
+              {aiSuggestion.title}
+            </Text>
+            <Text style={[styles.suggestionDesc, { color: t.textSecondary }]} numberOfLines={4}>
+              {aiSuggestion.description}
+            </Text>
+            {aiSuggestion.disclaimer ? (
+              <Text style={{ fontSize: 11, color: t.textMuted, marginTop: 6 }}>
+                {aiSuggestion.disclaimer}
+              </Text>
+            ) : null}
+            <View style={{ marginTop: 10 }}>
+              <PrimaryButton
+                title="Tout appliquer au formulaire"
+                icon="checkmark-circle-outline"
+                onPress={handleApplyAi}
+                small
+              />
+            </View>
+          </View>
+        ) : null}
+      </View>
+
       <View style={[styles.card, { backgroundColor: t.cardBg, borderColor: t.border }]}>
-        <Text style={[styles.label, { color: t.textPrimary }]}>Type d'annonce</Text>
+        <Text style={[styles.label, { color: t.textPrimary }]}>Type d&apos;annonce</Text>
         <ChipSelector
           value={itemType}
           onChange={setItemType}
@@ -235,7 +391,7 @@ export function ListingFormScreen() {
         <ChipSelector
           value={categoryId}
           onChange={setCategoryId}
-          options={categories.map((c) => ({ value: c.id, label: c.name }))}
+          options={filteredCategories.map((c) => ({ value: c.id, label: c.name }))}
         />
 
         <View style={{ flexDirection: "row", gap: 10, marginTop: 12 }}>
@@ -310,7 +466,7 @@ export function ListingFormScreen() {
               </View>
             </View>
 
-            <Text style={[styles.label, { color: t.textPrimary }]}>Remise de l'article</Text>
+            <Text style={[styles.label, { color: t.textPrimary }]}>Remise de l&apos;article</Text>
             <ChipSelector
               value={saleMethod}
               onChange={setSaleMethod}
@@ -319,6 +475,40 @@ export function ListingFormScreen() {
                 { value: "pickup", label: "Retrait sur place" },
               ]}
             />
+
+            <Text style={[styles.label, { color: t.textPrimary, marginTop: 12 }]}>
+              Négociation de prix
+            </Text>
+            <ChipSelector
+              value={isNegotiable ? "yes" : "no"}
+              onChange={(v) => setIsNegotiable(v === "yes")}
+              options={[
+                { value: "yes", label: "Négociable" },
+                { value: "no", label: "Prix ferme" },
+              ]}
+            />
+            {isNegotiable ? (
+              <View style={{ flexDirection: "row", gap: 10, marginTop: 10 }}>
+                <View style={{ flex: 1 }}>
+                  <InputField
+                    label={`Refus auto < (${currency})`}
+                    value={minOfferPrice}
+                    onChangeText={setMinOfferPrice}
+                    keyboardType="numeric"
+                    placeholder="Privé (optionnel)"
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <InputField
+                    label={`Acceptation >= (${currency})`}
+                    value={autoAcceptPrice}
+                    onChangeText={setAutoAcceptPrice}
+                    keyboardType="numeric"
+                    placeholder="Privé (optionnel)"
+                  />
+                </View>
+              </View>
+            ) : null}
           </>
         )}
 
@@ -327,20 +517,23 @@ export function ListingFormScreen() {
         </View>
 
         {/* Photos */}
-        <Text style={[styles.label, { color: t.textPrimary }]}>Photos ({images.length}/3)</Text>
+        <Text style={[styles.label, { color: t.textPrimary }]}>Photos ({displayPreviews.length}/3)</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
-          {images.map((uri, idx) => (
-            <View key={idx} style={{ position: "relative" }}>
+          {displayPreviews.map((uri, idx) => (
+            <View key={`${uri}-${idx}`} style={{ position: "relative" }}>
               <Image source={{ uri }} style={styles.photoThumb} />
               <TouchableOpacity
-                onPress={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
+                onPress={() => {
+                  setImages((prev) => prev.filter((_, i) => i !== idx));
+                  setLocalAssets((prev) => prev.filter((_, i) => i !== idx));
+                }}
                 style={[styles.removeBadge, { backgroundColor: t.danger }]}
               >
                 <Ionicons name="close" size={14} color="#FFF" />
               </TouchableOpacity>
             </View>
           ))}
-          {images.length < 3 ? (
+          {displayPreviews.length < 3 ? (
             <TouchableOpacity
               onPress={handleAddImage}
               style={[styles.addPhotoBox, { borderColor: t.borderStrong, backgroundColor: t.cardAltBg }]}
@@ -427,6 +620,12 @@ export function ListingFormScreen() {
 
 const styles = StyleSheet.create({
   card: { padding: 16, borderRadius: 16, borderWidth: 1 },
+  aiHeader: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 4 },
+  aiTitle: { fontSize: 15, fontWeight: "700" },
+  aiSub: { fontSize: 12, lineHeight: 17, marginBottom: 12 },
+  suggestionBox: { marginTop: 14, paddingTop: 12, borderTopWidth: 1 },
+  suggestionLabel: { fontSize: 14, fontWeight: "700", marginBottom: 4 },
+  suggestionDesc: { fontSize: 13, lineHeight: 18 },
   label: { fontSize: 13, fontWeight: "600", marginBottom: 6 },
   photoThumb: { width: 82, height: 82, borderRadius: 12 },
   removeBadge: {

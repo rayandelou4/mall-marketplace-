@@ -1,36 +1,147 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Sun, Moon, Loader2 } from "lucide-react";
 import { useAuth } from "../features/auth/AuthContext";
 import { useTheme } from "../features/theme/ThemeContext";
 import { API_BASE_URL } from "../lib/apiClient";
+import { fetchAuthConfig, loadGoogleIdentityScript } from "../lib/googleAuth";
 import { uploadToCloudinary } from "../lib/cloudinary";
 import { TextField, PhoneField, PasswordField, Button, Alert } from "../components/ui/FormControls";
 import { cx } from "../styles/theme";
 import { ProfilePhotoViewer } from "../components/ui/ProfilePhotoViewer";
 
-function GoogleButton({ t }) {
+function GoogleIcon() {
   return (
-    <div>
-      <button
-        type="button"
-        disabled
-        className={cx(
-          "flex w-full cursor-not-allowed items-center justify-center rounded-full border px-5 py-2.5 text-sm font-medium opacity-50",
-          t.border,
-          t.textMuted
-        )}
-      >
-        Continuer avec Google
-      </button>
-      <p className={cx("mt-1 text-center text-[11px]", t.textMuted)}>Bientôt disponible</p>
+    <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+      />
+    </svg>
+  );
+}
+
+function GoogleButton({ t, isDark, authConfig, loading, onGoogleCredential }) {
+  const containerRef = useRef(null);
+  const callbackRef = useRef(onGoogleCredential);
+  const [gsiReady, setGsiReady] = useState(false);
+  const [hint, setHint] = useState(null);
+
+  useEffect(() => {
+    callbackRef.current = onGoogleCredential;
+  }, [onGoogleCredential]);
+
+  const clientId = authConfig?.google_client_id || "";
+
+  useEffect(() => {
+    let active = true;
+    if (!clientId || !containerRef.current) {
+      setGsiReady(false);
+      return;
+    }
+
+    loadGoogleIdentityScript()
+      .then((google) => {
+        if (!active || !containerRef.current || !google?.accounts?.id) return;
+        google.accounts.id.initialize({
+          client_id: clientId,
+          callback: (response) => {
+            if (response?.credential) {
+              callbackRef.current?.({ id_token: response.credential });
+            } else {
+              setHint("Connexion Google annulée ou jeton manquant.");
+            }
+          },
+          ux_mode: "popup",
+        });
+        containerRef.current.innerHTML = "";
+        const width = Math.min(Math.max(containerRef.current.offsetWidth || 340, 220), 400);
+        google.accounts.id.renderButton(containerRef.current, {
+          type: "standard",
+          theme: isDark ? "filled_black" : "outline",
+          size: "large",
+          text: "continue_with",
+          shape: "pill",
+          locale: "fr",
+          width,
+        });
+        setGsiReady(true);
+        setHint(null);
+      })
+      .catch(() => {
+        if (active) setGsiReady(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [clientId, isDark]);
+
+  function handleFallbackClick() {
+    if (!clientId) {
+      setHint(
+        "Ajoutez votre identifiant OAuth Google (VITE_GOOGLE_CLIENT_ID ou GOOGLE_CLIENT_ID) dans .env pour activer ce bouton."
+      );
+      return;
+    }
+    setHint("Le service Google n'a pas pu être chargé. Vérifiez votre connexion ou bloqueur de script.");
+  }
+
+  return (
+    <div className="flex flex-col items-center gap-2">
+      <div className="flex w-full items-center gap-3 text-xs">
+        <span className={cx("h-px flex-1", isDark ? "bg-slate-800" : "bg-slate-200")} />
+        <span className={t.textMuted}>ou</span>
+        <span className={cx("h-px flex-1", isDark ? "bg-slate-800" : "bg-slate-200")} />
+      </div>
+
+      {clientId && (
+        <div
+          ref={containerRef}
+          className={cx(
+            "flex min-h-[42px] w-full items-center justify-center",
+            loading && "pointer-events-none opacity-60",
+            !gsiReady && "hidden"
+          )}
+        />
+      )}
+
+      {(!clientId || !gsiReady) && (
+        <button
+          type="button"
+          onClick={handleFallbackClick}
+          disabled={loading}
+          className={cx(
+            "flex w-full items-center justify-center gap-2.5 rounded-full border px-5 py-2.5 text-sm font-semibold transition hover:border-indigo-400 disabled:opacity-50",
+            t.border,
+            t.textPrimary
+          )}
+        >
+          {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <GoogleIcon />}
+          Continuer avec Google
+        </button>
+      )}
+
+      {hint && <p className="text-center text-xs text-amber-600">{hint}</p>}
     </div>
   );
 }
 
 /* -------------------------------- Forms ---------------------------------- */
 
-function LoginForm({ t, loading, onSubmit, onForgot, onSwitch }) {
+function LoginForm({ t, isDark, authConfig, loading, onSubmit, onGoogleCredential, onForgot, onSwitch }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   return (
@@ -41,7 +152,7 @@ function LoginForm({ t, loading, onSubmit, onForgot, onSwitch }) {
         Mot de passe oublié ?
       </button>
       <Button type="submit" loading={loading}>Se connecter</Button>
-      <GoogleButton t={t} />
+      <GoogleButton t={t} isDark={isDark} authConfig={authConfig} loading={loading} onGoogleCredential={onGoogleCredential} />
       <p className={cx("text-center text-sm", t.textMuted)}>
         Pas encore de compte ?{" "}
         <button type="button" onClick={onSwitch} className="font-semibold text-indigo-600 hover:underline">Inscrivez-vous</button>
@@ -50,7 +161,7 @@ function LoginForm({ t, loading, onSubmit, onForgot, onSwitch }) {
   );
 }
 
-function RegisterForm({ t, loading, onSubmit, onSwitch }) {
+function RegisterForm({ t, isDark, authConfig, loading, onSubmit, onGoogleCredential, onSwitch }) {
   const [form, setForm] = useState({
     username: "",
     email: "",
@@ -163,7 +274,7 @@ function RegisterForm({ t, loading, onSubmit, onSwitch }) {
       <PasswordField label="Confirmer le mot de passe" value={form.password_confirm} onChange={update("password_confirm")} autoComplete="new-password" t={t} />
       {localError && <Alert type="error">{localError}</Alert>}
       <Button type="submit" loading={loading || uploadingAvatar} disabled={uploadingAvatar}>Créer mon compte</Button>
-      <GoogleButton t={t} />
+      <GoogleButton t={t} isDark={isDark} authConfig={authConfig} loading={loading} onGoogleCredential={onGoogleCredential} />
       <p className={cx("text-center text-sm", t.textMuted)}>
         Déjà un compte ?{" "}
         <button type="button" onClick={onSwitch} className="font-semibold text-indigo-600 hover:underline">Connectez-vous</button>
@@ -365,23 +476,32 @@ export default function AuthPage() {
   const { isDark, toggleTheme, t } = useTheme();
   const {
     isAuthenticated, authLoading, authError, authNotice, clearAuthMessages,
-    login, register, forgotPassword, verifyPasswordResetCode, resetPassword, confirmEmail, resendEmailVerification,
+    login, loginWithGoogle, register, forgotPassword, verifyPasswordResetCode, resetPassword, confirmEmail, resendEmailVerification,
   } = useAuth();
 
   const [mode, setMode] = useState(searchParams.get("mode") === "register" ? "register" : "login");
   const [resetEmail, setResetEmail] = useState(searchParams.get("email") || "");
   const [resetCode, setResetCode] = useState("");
   const [pendingVerification, setPendingVerification] = useState(null);
+  const [authConfig, setAuthConfig] = useState(null);
+  const [googleSignupPending, setGoogleSignupPending] = useState(false);
+
+  useEffect(() => {
+    fetchAuthConfig().then(setAuthConfig).catch(() => {});
+  }, []);
 
   // Déjà connecté → retour à l'accueil. Exception : juste après l'inscription
-  // (mode "registered"), on laisse le message "compte créé" s'afficher avant
-  // que la personne ne continue elle-même — pas de vérification bloquante
-  // avant d'accéder à l'app (email seulement désormais, pas de code à saisir).
+  // (mode "registered" / googleSignupPending / verify-email).
   useEffect(() => {
-    if (isAuthenticated && mode !== "registered" && !(mode === "verify-email" && pendingVerification)) {
+    if (
+      isAuthenticated &&
+      !googleSignupPending &&
+      mode !== "registered" &&
+      !(mode === "verify-email" && pendingVerification)
+    ) {
       navigate("/", { replace: true });
     }
-  }, [isAuthenticated, mode, navigate, pendingVerification]);
+  }, [googleSignupPending, isAuthenticated, mode, navigate, pendingVerification]);
 
   // Compatibilité avec l'ancien lien d'inscription : si un code est passé via un paramètre legacy,
   // on ouvre aussi l'écran de vérification, mais le flux actuel demande une saisie manuelle.
@@ -397,6 +517,18 @@ export default function AuthPage() {
   async function handleLogin(values) {
     try {
       await login(values); // redirection gérée par le useEffect une fois isAuthenticated = true
+    } catch {
+      /* authError déjà affiché */
+    }
+  }
+
+  async function handleGoogleCredential(payload) {
+    try {
+      const data = await loginWithGoogle(payload);
+      if (data?.is_new_user) {
+        setGoogleSignupPending(true);
+        navigate("/inscription/adresse", { replace: true });
+      }
     } catch {
       /* authError déjà affiché */
     }
@@ -475,10 +607,27 @@ export default function AuthPage() {
       {authNotice && !authError && !pendingVerification?.resendNotice && <Alert type="success">{authNotice}</Alert>}
 
       {mode === "login" && (
-        <LoginForm t={t} loading={authLoading} onSubmit={handleLogin} onForgot={() => switchMode("forgot")} onSwitch={() => switchMode("register")} />
+        <LoginForm
+          t={t}
+          isDark={isDark}
+          authConfig={authConfig}
+          loading={authLoading}
+          onSubmit={handleLogin}
+          onGoogleCredential={handleGoogleCredential}
+          onForgot={() => switchMode("forgot")}
+          onSwitch={() => switchMode("register")}
+        />
       )}
       {mode === "register" && (
-        <RegisterForm t={t} loading={authLoading} onSubmit={handleRegister} onSwitch={() => switchMode("login")} />
+        <RegisterForm
+          t={t}
+          isDark={isDark}
+          authConfig={authConfig}
+          loading={authLoading}
+          onSubmit={handleRegister}
+          onGoogleCredential={handleGoogleCredential}
+          onSwitch={() => switchMode("login")}
+        />
       )}
       {mode === "registered" && <RegisteredPanel onContinue={() => navigate("/")} onVerifyEmail={() => switchMode("verify-email")} />}
       {mode === "forgot" && (

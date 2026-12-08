@@ -162,13 +162,27 @@ export async function fetchBuyerAssistantConfig() {
   return request<{ enabled: boolean }>("/buyer-assistant/config/", { skipAuth: true });
 }
 
-export async function askBuyerAssistant(message: string) {
+export async function askBuyerAssistant(payload: {
+  message: string;
+  item_type?: string;
+  max_price?: string | number;
+  currency?: string;
+  city?: string;
+}) {
   return request<{
-    criteria: { max_price?: number; currency?: string; important_features?: string[]; keywords?: string[] };
+    criteria: {
+      max_price?: number;
+      currency?: string;
+      item_type?: string;
+      city?: string;
+      important_features?: string[];
+      keywords?: string[];
+      assistant_summary?: string;
+    };
     offers: Array<{ product: Product; reasons: string[] }>;
   }>("/buyer-assistant/search/", {
     method: "POST",
-    body: { message },
+    body: payload,
   });
 }
 
@@ -177,7 +191,11 @@ export async function fetchVisualSearchConfig() {
 }
 
 export async function runVisualSearch(formData: FormData) {
-  return request<{ results: Product[] }>("/visual-search/search/", {
+  return request<{
+    detected_label?: string;
+    keywords?: string[];
+    results: Product[];
+  }>("/visual-search/search/", {
     method: "POST",
     body: formData,
   });

@@ -24,6 +24,7 @@ export interface User {
   theme_preference?: "light" | "dark";
   is_staff?: boolean;
   is_email_verified?: boolean;
+  has_password?: boolean;
   show_phone_on_listings?: boolean;
   is_suspended?: boolean;
   date_joined?: string;
@@ -90,6 +91,10 @@ export interface Product {
   comparison_offer_count?: number;
   comparison_seller_count?: number;
   comparison_lowest_price?: string | null;
+  is_negotiable?: boolean;
+  min_allowed_offer?: number | null;
+  min_offer_price?: string | null;
+  auto_accept_price?: string | null;
   status?: "draft" | "published" | "archived" | "sold";
   moderation_status?: string;
   created_at?: string;
@@ -147,6 +152,7 @@ export interface NegotiationEvent {
   kind: string;
   actor_username: string;
   amount?: string | null;
+  note?: string;
   created_at: string;
 }
 
@@ -154,12 +160,21 @@ export interface Negotiation {
   id: string;
   product: string;
   product_title: string;
+  product_image?: string | null;
+  asking_price?: string;
+  shipping_cost?: string;
+  quantity?: number;
   variant?: string | null;
   variant_label?: string;
   currency: Currency;
   buyer_username: string;
   seller_username: string;
-  status: "open" | "accepted" | "rejected" | "expired" | "completed";
+  turn_username?: string | null;
+  latest_offer_amount?: string | null;
+  savings_percent?: number;
+  min_allowed_offer?: number;
+  auto_accepted?: boolean;
+  status: "open" | "accepted" | "rejected" | "expired" | "withdrawn" | "completed";
   accepted_price?: string | null;
   proposal_count: number;
   max_proposals: number;
@@ -360,6 +375,10 @@ export interface ChatMessage {
   content: string;
   image_url?: string | null;
   voice_url?: string | null;
+  document_url?: string | null;
+  document_name?: string | null;
+  document_mime?: string | null;
+  document_size?: number | null;
   location_lat?: number | null;
   location_lng?: number | null;
   is_read: boolean;

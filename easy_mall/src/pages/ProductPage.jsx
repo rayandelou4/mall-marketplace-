@@ -16,7 +16,7 @@ import { PRODUCT_REPORT_REASONS } from "../features/moderation/formOptions";
 import { formatPrice } from "../lib/format";
 import { optimizedImageSrcSet, optimizedImageUrl } from "../lib/cloudinary";
 import { createWhatsAppUrl } from "../lib/whatsapp";
-import { createNegotiation } from "../features/negotiations/api";
+import { createNegotiation, fetchNegotiations } from "../features/negotiations/api";
 import { cx } from "../styles/theme";
 
 function loadComparisonPage(productId, page, setComparisonState) {
@@ -55,8 +55,11 @@ export default function ProductPage() {
   const [reportSending, setReportSending] = useState(false);
   const [offerOpen, setOfferOpen] = useState(false);
   const [offerAmount, setOfferAmount] = useState("");
+  const [offerQty, setOfferQty] = useState(1);
+  const [offerNote, setOfferNote] = useState("");
   const [offerSaving, setOfferSaving] = useState(false);
   const [offerError, setOfferError] = useState(null);
+  const [activeNeg, setActiveNeg] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -73,6 +76,7 @@ export default function ProductPage() {
       .then((product) => {
         if (cancelled) return;
         setState({ loading: false, error: null, product });
+        setOfferQty(1);
         trackProductActivity(product.id, "view", getActivityVisitorId()).catch(() => {});
       })
       .catch((err) => {
@@ -83,6 +87,24 @@ export default function ProductPage() {
       cancelled = true;
     };
   }, [id]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !id) {
+      setActiveNeg(null);
+      return;
+    }
+    let active = true;
+    fetchNegotiations({ productId: id })
+      .then((items) => {
+        if (!active) return;
+        const found = (items || []).find((n) => n.status === "open" || n.status === "accepted") || null;
+        setActiveNeg(found);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [id, isAuthenticated]);
 
   useEffect(() => {
     const product = state.product;
@@ -182,11 +204,41 @@ export default function ProductPage() {
       setOfferError("Choisissez une variante avant de faire une proposition.");
       return;
     }
+    const amt = Number(offerAmount);
+    const listPrice = Number(product.price);
+    const minFloor = Number(product.min_allowed_offer ?? (listPrice * 0.6));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setOfferError("Indiquez un montant valide.");
+      return;
+    }
+    if (amt >= listPrice) {
+      setOfferError("Votre offre atteint le prix affiché : utilisez Ajouter au panier.");
+      return;
+    }
+    if (amt < minFloor) {
+      setOfferError(`Offre trop basse : minimum ${formatPrice(minFloor, product.currency)} (remise max 40 %).`);
+      return;
+    }
     setOfferSaving(true);
     setOfferError(null);
     try {
-      await createNegotiation({ productId: product.id, variantId: variant?.id, amount: offerAmount });
-      navigate("/negociations", { state: { notice: "Votre proposition a été envoyée au vendeur." } });
+      const created = await createNegotiation({
+        productId: product.id,
+        variantId: variant?.id,
+        amount: amt,
+        quantity: offerQty,
+        note: offerNote.trim(),
+      });
+      setActiveNeg(created);
+      setOfferOpen(false);
+      navigate("/negociations", {
+        state: {
+          notice:
+            created.status === "accepted"
+              ? "Votre offre a été acceptée automatiquement ! Finalisez votre commande sous 24 h."
+              : "Votre offre a été envoyée au vendeur (valable 48 h).",
+        },
+      });
     } catch (error) {
       setOfferError(error.message);
     } finally {
@@ -419,35 +471,207 @@ export default function ProductPage() {
 
                 {product.item_type === "product" && canBuy && user?.username !== product.seller_username && (
                   <div className="mt-4">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!isAuthenticated) return navigate("/auth");
-                        setOfferAmount(String(product.price));
-                        setOfferOpen((open) => !open);
-                        setOfferError(null);
-                      }}
-                      className={cx("min-h-11 rounded-full border px-5 py-2.5 text-sm font-semibold", t.border, t.textPrimary)}
-                    >
-                      Proposer un prix
-                    </button>
-                    {offerOpen && (
-                      <form onSubmit={handleSubmitOffer} className={cx("mt-3 flex flex-col gap-3 rounded-xl border p-4 sm:flex-row sm:items-end", t.border, t.cardBg)}>
-                        <TextField
-                          label={`Votre proposition (${product.currency})`}
-                          type="number"
-                          min="0.01"
-                          step="0.01"
-                          value={offerAmount}
-                          onChange={setOfferAmount}
-                          required
-                          t={t}
-                        />
-                        <button type="submit" disabled={offerSaving || !offerAmount} className="min-h-11 rounded-full bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
-                          {offerSaving ? "Envoi…" : "Envoyer la proposition"}
+                    {product.is_negotiable === false ? (
+                      <p className={cx("text-xs", t.textMuted)}>
+                        Prix ferme fixé par le vendeur · négociation désactivée sur cette annonce.
+                      </p>
+                    ) : activeNeg ? (
+                      <div className={cx("flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5", t.border, t.cardBg)}>
+                        <div>
+                          <p className={cx("text-sm font-semibold", t.textPrimary)}>
+                            {activeNeg.status === "accepted"
+                              ? `Offre acceptée : ${formatPrice(activeNeg.accepted_price, activeNeg.currency)}`
+                              : `Négociation en cours : ${formatPrice(activeNeg.latest_offer_amount, activeNeg.currency)}`}
+                          </p>
+                          <p className={cx("text-xs", t.textMuted)}>
+                            {activeNeg.status === "accepted"
+                              ? "Votre prix est réservé pendant 24 h."
+                              : activeNeg.turn_username === user?.username
+                                ? "Votre réponse est attendue."
+                                : `En attente de @${activeNeg.seller_username}.`}
+                          </p>
+                        </div>
+                        <Link
+                          to="/negociations"
+                          className="min-h-10 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                        >
+                          {activeNeg.status === "accepted" ? "Finaliser" : "Suivre l’offre"}
+                        </Link>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!isAuthenticated) return navigate("/auth");
+                            const suggested = Number((Number(product.price) * 0.85).toFixed(2));
+                            setOfferAmount(String(suggested > 0 ? suggested : product.price));
+                            setOfferOpen((open) => !open);
+                            setOfferError(null);
+                          }}
+                          className={cx("min-h-11 rounded-full border px-5 py-2.5 text-sm font-semibold transition hover:border-indigo-500", t.border, t.textPrimary)}
+                        >
+                          Proposer un prix
                         </button>
-                        {offerError && <p className="text-sm text-rose-600" role="alert">{offerError}</p>}
-                      </form>
+                        {offerOpen && (() => {
+                          const listPrice = Number(product.price);
+                          const minFloor = Number(product.min_allowed_offer ?? (listPrice > 1 ? listPrice * 0.6 : 0.01));
+                          const activeVariant = product.variants?.find((v) => v.id === selectedVariantId) || null;
+                          const maxQty = Math.max(1, Number(activeVariant ? activeVariant.stock_quantity : product.stock_quantity) || 1);
+                          const parsedAmt = Number(offerAmount);
+                          const discountPct = Number.isFinite(parsedAmt) && parsedAmt > 0 && parsedAmt < listPrice
+                            ? Math.round(((listPrice - parsedAmt) / listPrice) * 100)
+                            : 0;
+                          const shipCost = product.sale_method === "pickup" ? 0 : Number(product.shipping_cost || 0);
+                          const estimatedTotal = Number.isFinite(parsedAmt) && parsedAmt > 0
+                            ? parsedAmt * offerQty + shipCost
+                            : null;
+                          const presets = [10, 15, 25]
+                            .map((pct) => ({
+                              pct,
+                              price: Number((listPrice * (1 - pct / 100)).toFixed(2)),
+                            }))
+                            .filter((p) => p.price >= minFloor && p.price < listPrice);
+
+                          return (
+                            <form onSubmit={handleSubmitOffer} className={cx("mt-3 flex flex-col gap-3.5 rounded-xl border p-4", t.border, t.cardBg)}>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className={cx("text-sm font-semibold", t.textPrimary)}>
+                                  Faire une offre au vendeur
+                                </p>
+                                <span className={cx("font-mono text-xs tabular-nums", t.textMuted)}>
+                                  Prix affiché : {formatPrice(listPrice, product.currency)}
+                                </span>
+                              </div>
+
+                              {presets.length > 0 && (
+                                <div className="flex flex-wrap gap-2">
+                                  {presets.map((p) => {
+                                    const isSelected = Math.abs(parsedAmt - p.price) < 0.01;
+                                    return (
+                                      <button
+                                        key={p.pct}
+                                        type="button"
+                                        onClick={() => {
+                                          setOfferAmount(String(p.price));
+                                          setOfferError(null);
+                                        }}
+                                        className={cx(
+                                          "min-h-10 rounded-lg border px-3 py-1.5 text-xs font-semibold tabular-nums transition",
+                                          isSelected
+                                            ? "border-indigo-600 bg-indigo-600 text-white"
+                                            : cx(t.border, t.textPrimary, "hover:border-indigo-500")
+                                        )}
+                                      >
+                                        -{p.pct} % · {formatPrice(p.price, product.currency)}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <label className="block">
+                                  <span className={cx("mb-1 block text-xs font-medium", t.textMuted)}>
+                                    Votre offre unitaire ({product.currency})
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min={minFloor}
+                                    max={Math.max(minFloor, listPrice - 0.01)}
+                                    step="0.01"
+                                    value={offerAmount}
+                                    onChange={(e) => {
+                                      setOfferAmount(e.target.value);
+                                      setOfferError(null);
+                                    }}
+                                    required
+                                    className={cx("min-h-11 w-full rounded-xl border px-3.5 py-2 font-mono text-base sm:text-sm tabular-nums", t.inputBg, t.border, t.textPrimary)}
+                                  />
+                                </label>
+                                {maxQty > 1 ? (
+                                  <label className="block">
+                                    <span className={cx("mb-1 block text-xs font-medium", t.textMuted)}>
+                                      Quantité souhaitée (max {maxQty})
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={maxQty}
+                                      value={offerQty}
+                                      onChange={(e) => setOfferQty(Math.max(1, Math.min(maxQty, Number(e.target.value) || 1)))}
+                                      className={cx("min-h-11 w-full rounded-xl border px-3.5 py-2 font-mono text-base sm:text-sm tabular-nums", t.inputBg, t.border, t.textPrimary)}
+                                    />
+                                  </label>
+                                ) : (
+                                  <div className="flex flex-col justify-end pb-1">
+                                    <span className={cx("text-xs", t.textMuted)}>
+                                      Plancher autorisé : <strong className="font-mono">{formatPrice(minFloor, product.currency)}</strong>
+                                    </span>
+                                    {discountPct > 0 && (
+                                      <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                                        Remise demandée : -{discountPct} %
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              <label className="block">
+                                <span className={cx("mb-1 block text-xs font-medium", t.textMuted)}>
+                                  Message au vendeur (optionnel)
+                                </span>
+                                <input
+                                  type="text"
+                                  maxLength={280}
+                                  value={offerNote}
+                                  onChange={(e) => setOfferNote(e.target.value)}
+                                  placeholder="Ex. Paiement rapide aujourd’hui si accepté"
+                                  className={cx("min-h-11 w-full rounded-xl border px-3.5 py-2 text-base sm:text-sm", t.inputBg, t.border, t.textPrimary)}
+                                />
+                              </label>
+
+                              {estimatedTotal !== null && (
+                                <div className={cx("flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-xs", t.border, t.textMuted)}>
+                                  <span>
+                                    {shipCost > 0
+                                      ? `Livraison : ${formatPrice(shipCost, product.currency)}`
+                                      : product.sale_method === "pickup"
+                                        ? "Remise en main propre"
+                                        : "Livraison offerte"}
+                                  </span>
+                                  <span className={cx("font-mono text-sm font-semibold tabular-nums", t.textPrimary)}>
+                                    Total estimé : {formatPrice(estimatedTotal, product.currency)}
+                                  </span>
+                                </div>
+                              )}
+
+                              <p className={cx("text-[11px] leading-relaxed", t.textMuted)}>
+                                Délai de réponse 48 h · Jusqu’à 5 propositions · En cas d’accord, le prix est réservé pendant 24 h.
+                              </p>
+
+                              {offerError && <p className="text-sm font-medium text-rose-600" role="alert">{offerError}</p>}
+
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="submit"
+                                  disabled={offerSaving || !offerAmount}
+                                  className="min-h-11 flex-1 rounded-full bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                                >
+                                  {offerSaving ? "Envoi…" : "Envoyer l’offre"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setOfferOpen(false)}
+                                  className={cx("min-h-11 rounded-full border px-4 py-2.5 text-sm font-semibold", t.border, t.textSecondary)}
+                                >
+                                  Annuler
+                                </button>
+                              </div>
+                            </form>
+                          );
+                        })()}
+                      </>
                     )}
                   </div>
                 )}

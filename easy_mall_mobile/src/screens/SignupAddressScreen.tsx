@@ -66,11 +66,21 @@ export function SignupAddressScreen() {
       style={{ flex: 1, backgroundColor: t.pageBg }}
       contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
     >
-      <SectionHeader
-        eyebrow="Étape finale"
-        title="Votre adresse de livraison"
-        subtitle="Elle restera privée et facilitera vos prochaines commandes."
-      />
+      <View style={styles.headerRow}>
+        <View style={{ flex: 1 }}>
+          <SectionHeader
+            eyebrow="Étape facultative"
+            title="Votre adresse de livraison"
+            subtitle="Elle restera privée. Vous pouvez l'ajouter maintenant ou plus tard dans votre profil."
+          />
+        </View>
+        <TouchableOpacity
+          onPress={() => navigation.replace("MainTabs")}
+          style={[styles.skipPill, { borderColor: t.border }]}
+        >
+          <Text style={{ color: t.textPrimary, fontWeight: "700", fontSize: 12 }}>Passer</Text>
+        </TouchableOpacity>
+      </View>
 
       <View style={[styles.card, { backgroundColor: t.cardBg, borderColor: t.border }]}>
         <ErrorBanner message={error} />
@@ -102,19 +112,30 @@ export function SignupAddressScreen() {
           <InputField label="Téléphone de livraison" value={phoneNumber} onChangeText={setPhoneNumber} keyboardType="phone-pad" />
         </View>
         <PrimaryButton title="Enregistrer mon adresse" loading={loading} onPress={handleSave} />
-        <TouchableOpacity
-          onPress={() => navigation.replace("MainTabs")}
-          style={{ marginTop: 14, alignItems: "center" }}
-        >
-          <Text style={{ color: t.textMuted, fontWeight: "600", fontSize: 13 }}>
-            Je le ferai plus tard
-          </Text>
-        </TouchableOpacity>
+        <View style={{ marginTop: 10 }}>
+          <PrimaryButton
+            title="Passer cette étape"
+            variant="outline"
+            onPress={() => navigation.replace("MainTabs")}
+          />
+        </View>
       </View>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  headerRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+  },
+  skipPill: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    marginTop: 6,
+  },
   card: { padding: 16, borderRadius: 16, borderWidth: 1 },
 });

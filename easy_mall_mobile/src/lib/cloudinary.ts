@@ -1,3 +1,5 @@
+import { getApiBaseOrigin } from "./apiClient";
+
 const CLOUDINARY_CLOUD = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME || "f63hzbo5";
 const CLOUDINARY_UPLOAD_PRESET = process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET || "easy_mall_unsigned";
 
@@ -51,6 +53,9 @@ export async function uploadImageAsset(asset: PickedImageAsset): Promise<string>
 export function optimizedImageUrl(url?: string | null, width = 640): string | undefined {
   if (!url) return undefined;
   try {
+    if (url.startsWith("/")) {
+      return `${getApiBaseOrigin()}${url}`;
+    }
     if (!url.startsWith("http")) return url;
     const parsed = new URL(url);
     if (parsed.hostname !== "res.cloudinary.com") return url;

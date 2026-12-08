@@ -192,12 +192,20 @@ export default function ProfilePage() {
                 )}
               </div>
               {user?.username === profile.username && (
-                <Link
-                  to="/parametres"
-                  className={cx("ml-0 inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold sm:ml-auto", t.border, t.textPrimary)}
-                >
-                  <Settings className="h-4 w-4" /> Modifier mon profil
-                </Link>
+                <div className="ml-0 flex flex-wrap justify-center gap-2 sm:ml-auto">
+                  <Link
+                    to="/parametres"
+                    className={cx("inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold hover:border-indigo-400", t.border, t.textPrimary)}
+                  >
+                    <Settings className="h-4 w-4" /> Modifier mon profil
+                  </Link>
+                  <Link
+                    to="/parametres?section=adresses"
+                    className={cx("inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold hover:border-indigo-400", t.border, t.textPrimary)}
+                  >
+                    <MapPin className="h-4 w-4" /> Adresse de livraison
+                  </Link>
+                </div>
               )}
               {isAuthenticated && user?.username !== profile.username && (
                 <div className="flex flex-wrap gap-2 sm:ml-auto">

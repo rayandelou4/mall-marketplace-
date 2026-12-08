@@ -25,7 +25,32 @@ function getNavLinks(isAuthenticated, isStaff) {
     );
   }
   if (isStaff === true) links.push({ label: "Administration", to: "/moderation" });
-  links.push({ label: "Comment ça marche", to: "/#comment-ca-marche" }, { label: "Aide", to: "/aide" });
+  links.push({ label: "Aide", to: "/aide" });
+  return links;
+}
+
+function getPrimaryDesktopLinks(isAuthenticated) {
+  const links = [
+    { label: "Produits", to: "/catalogue?item_type=product" },
+    { label: "Services", to: "/catalogue?item_type=service" },
+    { label: "Assistant d’achat", to: "/assistant-achat" },
+    { label: "Vendre", to: isAuthenticated ? "/vendeur" : "/auth?mode=register" },
+  ];
+  if (isAuthenticated) {
+    links.push({ label: "Messages", to: "/messages" });
+  }
+  return links;
+}
+
+function getActivityDropdownLinks(isAuthenticated, isStaff) {
+  if (!isAuthenticated) return [];
+  const links = [
+    { label: "Mes commandes", to: "/mes-commandes" },
+    { label: "Négociations", to: "/negociations" },
+    { label: "Litiges", to: "/litiges" },
+    { label: "Favoris", to: "/favoris" },
+  ];
+  if (isStaff === true) links.push({ label: "Administration", to: "/moderation" });
   return links;
 }
 
@@ -106,10 +131,10 @@ function AuthArea({ t, mobile = false }) {
 
   return (
     <div className={cx("flex items-center gap-2", mobile && "w-full")}>
-      <Link to="/auth" className={cx("rounded-full px-4 py-2 text-sm font-medium", mobile && "flex-1 border text-center", t.textMuted, mobile && t.border)}>
+      <Link to="/auth" className={cx("whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium", mobile && "flex-1 border text-center", t.textMuted, mobile && t.border)}>
         Connexion
       </Link>
-      <Link to="/auth?mode=register" className={cx("rounded-full bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700", mobile && "flex-1 text-center")}>
+      <Link to="/auth?mode=register" className={cx("whitespace-nowrap rounded-full bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700", mobile && "flex-1 text-center")}>
         Inscription
       </Link>
     </div>
@@ -122,12 +147,16 @@ export function SiteHeader({ initialSearch = "" }) {
   const { totalItems } = useCart();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
   const [search, setSearch] = useState(initialSearch);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const notificationsRef = useRef(null);
+  const activityRef = useRef(null);
   const navLinks = getNavLinks(isAuthenticated, user?.is_staff === true);
+  const primaryDesktopLinks = getPrimaryDesktopLinks(isAuthenticated);
+  const activityLinks = getActivityDropdownLinks(isAuthenticated, user?.is_staff === true);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -160,11 +189,12 @@ export function SiteHeader({ initialSearch = "" }) {
   }, [isAuthenticated]);
 
   useEffect(() => {
-    function closeNotifications(event) {
+    function closePopovers(event) {
       if (!notificationsRef.current?.contains(event.target)) setNotificationsOpen(false);
+      if (!activityRef.current?.contains(event.target)) setActivityOpen(false);
     }
-    document.addEventListener("pointerdown", closeNotifications);
-    return () => document.removeEventListener("pointerdown", closeNotifications);
+    document.addEventListener("pointerdown", closePopovers);
+    return () => document.removeEventListener("pointerdown", closePopovers);
   }, []);
 
   function submitSearch(e) {
@@ -197,24 +227,59 @@ export function SiteHeader({ initialSearch = "" }) {
 
   return (
     <header className={cx("sticky top-0 z-40 border-b backdrop-blur shadow-[0_6px_24px_rgba(24,24,27,0.04)]", t.headerBg, t.border)}>
-      <div className="mx-auto flex w-full min-w-0 max-w-7xl items-center gap-3 px-4 py-3 sm:gap-4 sm:px-6">
-        <Link to="/" className="text-2xl font-semibold text-indigo-600">Mall</Link>
+      <div className="mx-auto flex w-full min-w-0 max-w-[90rem] items-center gap-3 px-4 py-3 sm:gap-4 sm:px-6">
+        <Link to="/" className="shrink-0 text-2xl font-semibold text-indigo-600">Mall</Link>
 
-        <nav className="ml-4 hidden items-center gap-4 xl:flex">
-          {navLinks.map((link) => (
-            <Link key={link.label} to={link.to} className={cx("text-sm font-medium hover:text-indigo-600", t.textMuted)}>
+        <nav className="ml-2 hidden shrink-0 items-center gap-3.5 xl:flex">
+          {primaryDesktopLinks.map((link) => (
+            <Link key={link.label} to={link.to} className={cx("whitespace-nowrap text-sm font-medium transition-colors hover:text-indigo-600", t.textMuted)}>
               {link.label}
             </Link>
           ))}
+          {activityLinks.length > 0 && (
+            <div ref={activityRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setActivityOpen((value) => !value)}
+                aria-expanded={activityOpen}
+                aria-haspopup="menu"
+                className={cx("inline-flex items-center gap-1 whitespace-nowrap text-sm font-medium transition-colors hover:text-indigo-600", t.textMuted)}
+              >
+                Mon activité
+                <ChevronDown className={cx("h-3.5 w-3.5 transition-transform", activityOpen && "rotate-180")} />
+              </button>
+              {activityOpen && (
+                <div
+                  role="menu"
+                  className={cx("absolute left-0 top-full z-50 mt-2 w-48 rounded-xl border p-1 shadow-lg", t.cardBorder, t.cardBg)}
+                >
+                  {activityLinks.map((link) => (
+                    <Link
+                      key={link.label}
+                      to={link.to}
+                      role="menuitem"
+                      onClick={() => setActivityOpen(false)}
+                      className={cx("block rounded-lg px-3 py-2 text-sm font-medium hover:bg-indigo-50 hover:text-indigo-600", t.textPrimary)}
+                    >
+                      {link.label}
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <Link to="/aide" className={cx("whitespace-nowrap text-sm font-medium transition-colors hover:text-indigo-600", t.textMuted)}>
+            Aide
+          </Link>
         </nav>
 
-        <form onSubmit={submitSearch} className="ml-auto hidden min-w-0 max-w-md flex-1 items-center gap-2 rounded-full border px-4 py-2 md:flex">
+        <form onSubmit={submitSearch} className={cx("hidden min-w-0 flex-1 items-center gap-2 rounded-full border px-4 py-2 md:flex md:max-w-2xl xl:min-w-[16rem]", t.border)}>
           <Search className={cx("h-4 w-4 shrink-0", t.textMuted)} />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Rechercher une robe, un téléphone, un canapé…"
+            placeholder="Rechercher un produit, un service, une ville…"
             className={cx("w-full bg-transparent text-sm outline-none placeholder:text-zinc-400", t.textPrimary)}
           />
         </form>

@@ -1,6 +1,28 @@
 import { request } from "../lib/apiClient";
 import type { User } from "../types";
 
+export async function fetchAuthConfigApi() {
+  return request<{
+    google_enabled: boolean;
+    google_client_id: string;
+    email_provider: string;
+    real_email_enabled: boolean;
+  }>("/accounts/auth-config/", {
+    skipAuth: true,
+  });
+}
+
+export async function googleLoginApi(payload: { id_token?: string; access_token?: string }) {
+  return request<{ access: string; refresh: string; is_new_user?: boolean; user: User }>(
+    "/accounts/google/",
+    {
+      method: "POST",
+      body: payload,
+      skipAuth: true,
+    }
+  );
+}
+
 export async function loginApi(payload: { identifier: string; password: string }) {
   return request<{ access: string; refresh: string; user: User }>("/accounts/login/", {
     method: "POST",

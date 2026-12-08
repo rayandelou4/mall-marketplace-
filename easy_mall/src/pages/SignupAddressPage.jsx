@@ -23,7 +23,7 @@ const EMPTY_ADDRESS = {
 
 export default function SignupAddressPage() {
   const { t } = useTheme();
-  const { isAuthenticated, user } = useAuth();
+  const { isAuthenticated, user, bootstrapping } = useAuth();
   const navigate = useNavigate();
   const [address, setAddress] = useState(EMPTY_ADDRESS);
   const [countries, setCountries] = useState([]);
@@ -33,10 +33,10 @@ export default function SignupAddressPage() {
   const inputClass = cx("w-full rounded-xl border px-4 py-2.5 text-sm outline-none focus:border-indigo-500", t.inputBg, t.border, t.textPrimary);
 
   useEffect(() => {
-    if (!isAuthenticated || !user?.is_email_verified) {
+    if (!bootstrapping && (!isAuthenticated || !user?.is_email_verified)) {
       navigate("/auth", { replace: true });
     }
-  }, [isAuthenticated, navigate, user?.is_email_verified]);
+  }, [bootstrapping, isAuthenticated, navigate, user?.is_email_verified]);
 
   useEffect(() => {
     fetchCountries().then(setCountries).catch(() => setCountries([]));
@@ -68,6 +68,10 @@ export default function SignupAddressPage() {
     }));
   }
 
+  function handleSkip() {
+    navigate("/", { replace: true });
+  }
+
   async function handleSubmit(event) {
     event.preventDefault();
     setLoading(true);
@@ -97,11 +101,22 @@ export default function SignupAddressPage() {
     <div className={cx("min-h-screen transition-colors duration-300", t.pageBg, t.textPrimary)}>
       <SiteHeader />
       <main className="mx-auto max-w-xl px-4 py-10 sm:px-6">
-        <SectionHeading
-          title="Votre adresse de livraison"
-          subtitle="Ajoutez une adresse pour qu’elle soit proposée par défaut lors de vos commandes. Elle restera privée."
-          t={t}
-        />
+        <div className="mb-2 flex items-start justify-between gap-4">
+          <div className="flex-1">
+            <SectionHeading
+              title="Votre adresse de livraison"
+              subtitle="Étape facultative : ajoutez une adresse maintenant ou renseignez-la plus tard depuis votre profil."
+              t={t}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleSkip}
+            className={cx("shrink-0 rounded-full border px-4 py-2 text-xs font-semibold transition hover:border-indigo-400 hover:text-indigo-600", t.border, t.textPrimary)}
+          >
+            Passer cette étape
+          </button>
+        </div>
         <form onSubmit={handleSubmit} className={cx("flex flex-col gap-4 rounded-2xl border p-5", t.cardBorder, t.cardBg)}>
           {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
           <TextField label="Nom de l’adresse (facultatif)" value={address.label} onChange={(value) => update("label", value)} placeholder="Maison, travail" t={t} />
@@ -127,9 +142,9 @@ export default function SignupAddressPage() {
           <Button type="submit" loading={loading} disabled={loading || !address.countryCode || !address.streetAddress.trim()}>
             Enregistrer mon adresse
           </Button>
-          <button type="button" onClick={() => navigate("/", { replace: true })} className={cx("py-2 text-sm font-medium", t.textMuted)}>
-            Je le ferai plus tard
-          </button>
+          <Button type="button" variant="secondary" onClick={handleSkip}>
+            Passer cette étape (ajouter plus tard)
+          </Button>
         </form>
       </main>
       <SiteFooter t={t} />

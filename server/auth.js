@@ -1,6 +1,97 @@
 import crypto from "node:crypto";
+import { OAuth2Client } from "google-auth-library";
 
-const JWT_SECRET = process.env.JWT_SECRET || "dev-inmemory-secret";
+const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
+const googleOAuthClient = new OAuth2Client();
+
+export function getAllowedGoogleClientIds() {
+  return [
+    process.env.GOOGLE_CLIENT_ID,
+    process.env.VITE_GOOGLE_CLIENT_ID,
+    process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID,
+  ]
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
+}
+
+export async function verifyGoogleCredentials({ idToken, accessToken }) {
+  const allowedAudiences = getAllowedGoogleClientIds();
+  if (!allowedAudiences.length) {
+    const err = new Error(
+      "La connexion Google n'est pas encore configurée sur le serveur (GOOGLE_CLIENT_ID manquant)."
+    );
+    err.statusCode = 503;
+    throw err;
+  }
+
+  if (idToken) {
+    const ticket = await googleOAuthClient.verifyIdToken({
+      idToken,
+      audience: allowedAudiences,
+    });
+    const payload = ticket.getPayload();
+    if (!payload?.email || !payload.email_verified) {
+      const err = new Error("Compte Google non vérifié ou e-mail indisponible.");
+      err.statusCode = 400;
+      throw err;
+    }
+    return {
+      sub: String(payload.sub || ""),
+      email: String(payload.email).trim().toLowerCase(),
+      given_name: String(payload.given_name || "").trim(),
+      family_name: String(payload.family_name || "").trim(),
+      picture: String(payload.picture || "").trim(),
+    };
+  }
+
+  if (accessToken) {
+    const tokenInfoRes = await fetch(
+      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+    if (!tokenInfoRes.ok) {
+      const err = new Error("Jeton Google invalide ou expiré.");
+      err.statusCode = 401;
+      throw err;
+    }
+    const tokenInfo = await tokenInfoRes.json();
+    const tokenAud = String(tokenInfo.aud || tokenInfo.azp || "").trim();
+    if (!tokenAud || !allowedAudiences.includes(tokenAud)) {
+      const err = new Error("Ce jeton Google n'appartient pas à cette application.");
+      err.statusCode = 401;
+      throw err;
+    }
+    const isVerified = tokenInfo.email_verified === true || tokenInfo.email_verified === "true";
+    if (!tokenInfo.email || !isVerified) {
+      const err = new Error("L'adresse e-mail Google doit être vérifiée.");
+      err.statusCode = 400;
+      throw err;
+    }
+
+    let profile = {};
+    try {
+      const userInfoRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (userInfoRes.ok) profile = await userInfoRes.json();
+    } catch {
+      // Fallback safely to tokeninfo fields if userinfo fails
+    }
+
+    return {
+      sub: String(profile.sub || tokenInfo.sub || ""),
+      email: String(profile.email || tokenInfo.email).trim().toLowerCase(),
+      given_name: String(profile.given_name || "").trim(),
+      family_name: String(profile.family_name || "").trim(),
+      picture: String(profile.picture || "").trim(),
+    };
+  }
+
+  const err = new Error("Jeton d'authentification Google manquant.");
+  err.statusCode = 400;
+  throw err;
+}
 
 function base64UrlEncode(input) {
   return Buffer.from(input)
@@ -159,6 +250,7 @@ export function serializeUser(store, user, includePrivate = true) {
     is_staff: Boolean(user.is_staff),
     is_email_verified: Boolean(user.is_email_verified),
     is_fully_verified: Boolean(user.is_email_verified),
+    has_password: user.has_password !== false,
   };
 }
 

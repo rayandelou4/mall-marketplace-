@@ -9,6 +9,10 @@ import { SiteFooter } from "../components/layout/SiteFooter";
 import { ProductCard } from "../components/catalog/ProductCard";
 import { SectionHeading, LoadingBlock, ErrorBlock } from "../components/ui/StatusBlocks";
 import { cx } from "../styles/theme";
+import serviceTechRepairImg from "../assets/images/service_diverse_tech_repair.jpg";
+import serviceBeautySalonImg from "../assets/images/service_diverse_beauty_salon.jpg";
+import serviceDesignStudioImg from "../assets/images/service_diverse_design_studio.jpg";
+import serviceHomeCraftImg from "../assets/images/service_diverse_home_craft.jpg";
 
 /** Pas d'endpoint dédié "vendeurs populaires" : déduits des produits déjà chargés. */
 function deriveTopSellers(products) {
@@ -42,49 +46,60 @@ const FAQS = [
 ];
 
 const STEPS = [
-  { n: "01", title: "Publiez votre annonce", text: "Photos, prix, état, ville — en quelques minutes, votre article est visible par des milliers d'acheteurs.", image: "https://images.unsplash.com/photo-1494438639946-1ebd1d20bf85?auto=format&fit=crop&w=960&q=80", imageAlt: "Objets du quotidien soigneusement présentés" },
-  { n: "02", title: "Discutez et négociez", text: "Répondez aux questions et fixez les détails de la remise ou de la livraison via la messagerie intégrée.", image: "https://images.unsplash.com/photo-1521737711867-e3b97375f902?auto=format&fit=crop&w=960&q=80", imageAlt: "Deux personnes échangent autour d’un projet" },
-  { n: "03", title: "Encaissez à la remise", text: "Remettez le produit ou réalisez la prestation, puis recevez le paiement en espèces en main propre.", image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=960&q=80", imageAlt: "Paiement effectué lors d’un achat" },
+  { n: "01", title: "Publiez produit ou service", text: "Photos, tarif, disponibilité et ville — en quelques minutes, votre article ou prestation de service est visible par des milliers de clients.", image: serviceHomeCraftImg, imageAlt: "Artisan et cliente discutant d’un projet d’aménagement intérieur" },
+  { n: "02", title: "Discutez et négociez", text: "Échangez directement via la messagerie pour fixer le rendez-vous, la remise ou le tarif de votre prestation.", image: serviceDesignStudioImg, imageAlt: "Photographe et entrepreneur collaborant dans un studio créatif" },
+  { n: "03", title: "Livrez ou réalisez le service", text: "Remettez le produit ou effectuez la prestation convenue, puis encaissez en toute confiance.", image: serviceTechRepairImg, imageAlt: "Technicien informatique et cliente lors d’une réparation en atelier" },
 ];
 
 const HERO_FALLBACKS = [
   {
-    src: "https://images.unsplash.com/photo-1529139574466-a303027c1d8b?auto=format&fit=crop&w=2000&q=85",
-    alt: "Personne portant une tenue proposée sur une marketplace",
-    type: "Mode et accessoires",
+    src: serviceTechRepairImg,
+    alt: "Technicien informatique et cliente lors d’un diagnostic en atelier",
+    type: "Réparation & Services tech",
   },
   {
-    src: "https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=2000&q=85",
-    alt: "Chaussure proposée à la vente",
-    type: "Articles du quotidien",
+    src: serviceBeautySalonImg,
+    alt: "Coiffeuse et coiffeur travaillant ensemble dans un salon moderne",
+    type: "Beauté & Coiffure",
   },
   {
-    src: "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=2000&q=85",
-    alt: "Téléphone disponible parmi les annonces",
-    type: "Électronique",
+    src: serviceDesignStudioImg,
+    alt: "Photographe et client collaborant sur un shooting lookbook",
+    type: "Design, Photo & Conseil",
   },
   {
-    src: "https://images.unsplash.com/photo-1503951914875-452162b0f3f1?auto=format&fit=crop&w=2000&q=85",
-    alt: "Professionnel dans son espace de travail",
-    type: "Services près de chez vous",
+    src: serviceHomeCraftImg,
+    alt: "Artisan décorateur et propriétaire choisissant des finitions intérieures",
+    type: "Maison & Prestations",
   },
 ];
 
 function buildHeroSlides(products, services) {
-  const listings = [
-    ...products.map((product) => ({
+  const productSlides = products
+    .filter((product) => product.primary_image)
+    .map((product) => ({
       src: product.primary_image,
       alt: product.title,
       type: product.category_name || "Produits",
-    })),
-    ...services.map((service) => ({
+    }));
+
+  const serviceSlides = services
+    .filter((service) => service.primary_image)
+    .map((service) => ({
       src: service.primary_image,
       alt: service.title,
       type: service.category_name || "Services",
-    })),
-  ].filter((slide) => slide.src);
+    }));
 
-  return [...listings.slice(0, 4), ...HERO_FALLBACKS].slice(0, 5);
+  const combined = [];
+  const maxLen = Math.max(productSlides.length, serviceSlides.length, HERO_FALLBACKS.length);
+  for (let i = 0; i < maxLen && combined.length < 6; i += 1) {
+    if (HERO_FALLBACKS[i]) combined.push(HERO_FALLBACKS[i]);
+    if (productSlides[i] && combined.length < 6) combined.push(productSlides[i]);
+    if (serviceSlides[i] && combined.length < 6) combined.push(serviceSlides[i]);
+  }
+
+  return combined.length > 0 ? combined : HERO_FALLBACKS;
 }
 
 function ProductRail({ products, t, onToggleFavorite, showViews = false }) {
@@ -292,12 +307,12 @@ export default function MallHomePage() {
             <h1 className="mt-5 max-w-2xl text-4xl font-semibold leading-[1.1] sm:text-5xl lg:text-6xl">
               Vendez ce qui dort. Trouvez ce qu'il vous faut.
             </h1>
-            <p className="mt-5 max-w-xl text-base text-white/90 sm:text-lg">
-              Découvrez des produits près de chez vous ou trouvez un professionnel pour votre prochain besoin.
+            <p className="mt-5 max-w-2xl text-base text-white/90 sm:text-lg">
+              Sur Mall, la marketplace n’est pas dédiée qu’à la vente de produits : vous pouvez aussi publier vos prestations de services et trouver des professionnels qualifiés près de chez vous.
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
               <Link to={isAuthenticated ? "/vendeur" : "/auth?mode=register"} className="rounded-lg bg-white px-5 py-3 text-sm font-semibold text-zinc-900 hover:bg-zinc-100">
-                Commencer à vendre
+                Publier un produit ou service
               </Link>
               <Link to="/catalogue?item_type=product" className="rounded-lg border border-white/70 bg-black/15 px-5 py-3 text-sm font-semibold text-white hover:bg-white/15">
                 Découvrir les produits
@@ -308,7 +323,7 @@ export default function MallHomePage() {
             </div>
             <div className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-xs font-medium text-white/90 sm:text-sm">
               <span className="inline-flex items-center gap-2"><ShieldCheck className="h-4 w-4" /> Paiement à la remise</span>
-              <span className="inline-flex items-center gap-2"><Users className="h-4 w-4" /> Vendeurs vérifiés</span>
+              <span className="inline-flex items-center gap-2"><Users className="h-4 w-4" /> Vendeurs & prestataires vérifiés</span>
               <span className="inline-flex items-center gap-2"><Truck className="h-4 w-4" /> Livraison suivie</span>
             </div>
           </div>
@@ -370,7 +385,12 @@ export default function MallHomePage() {
 
       <section className={cx("py-14", t.surfaceAlt)}>
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
-          <SectionHeading eyebrow="Prestations" title="Services récents" t={t} />
+          <SectionHeading
+            eyebrow="Prestations & savoir-faire"
+            title="Services récents"
+            subtitle="Publiez vos services ou réservez l’intervention d’un prestataire de confiance."
+            t={t}
+          />
           {loading ? <LoadingBlock t={t} /> : recentServices.length === 0 ? (
             <p className={cx("text-sm", t.textMuted)}>Aucun service publié pour le moment.</p>
           ) : (

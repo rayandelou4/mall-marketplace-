@@ -68,6 +68,7 @@ export function ProductDetailScreen() {
 
   const [offerModalVisible, setOfferModalVisible] = useState(false);
   const [offerAmount, setOfferAmount] = useState("");
+  const [offerNote, setOfferNote] = useState("");
   const [submittingOffer, setSubmittingOffer] = useState(false);
 
   const [messageModalVisible, setMessageModalVisible] = useState(false);
@@ -170,23 +171,56 @@ export function ProductDetailScreen() {
       return;
     }
     const amt = Number(offerAmount);
+    const listPrice = Number(product!.price);
+    const minFloor = Number(product!.min_allowed_offer ?? (listPrice > 1 ? listPrice * 0.6 : 0.01));
     if (!Number.isFinite(amt) || amt <= 0) {
       Alert.alert("Montant invalide", "Veuillez saisir un montant valide.");
       return;
     }
+    if (amt >= listPrice) {
+      Alert.alert("Prix atteint", "Votre offre atteint le prix affiché : ajoutez directement au panier.");
+      return;
+    }
+    if (amt < minFloor) {
+      Alert.alert(
+        "Offre trop basse",
+        `Le minimum autorisé est de ${formatPrice(minFloor, product!.currency)} (remise max 40 %).`
+      );
+      return;
+    }
     setSubmittingOffer(true);
     try {
-      await createNegotiation({
+      const created = await createNegotiation({
         product_id: product!.id,
         amount: amt,
         variant_id: selectedVariant?.id || null,
+        quantity,
+        note: offerNote.trim(),
       });
       setOfferModalVisible(false);
       setOfferAmount("");
-      Alert.alert("Offre envoyée", "Suivez sa réponse depuis l'écran Négociations.", [
-        { text: "OK" },
-        { text: "Voir mes négociations", onPress: () => navigation.navigate("Negotiations") },
-      ]);
+      setOfferNote("");
+      if (created.status === "accepted") {
+        Alert.alert(
+          "Offre acceptée automatiquement !",
+          `Votre prix de ${formatPrice(created.accepted_price, created.currency)} est réservé 24 h.`,
+          [
+            {
+              text: "Ajouter au panier",
+              onPress: () => {
+                addItem(product!, created.quantity || quantity, user?.id || "mobile", selectedVariant, created);
+                navigation.navigate("Cart");
+              },
+            },
+            { text: "Mes négociations", onPress: () => navigation.navigate("Negotiations") },
+          ]
+        );
+      } else {
+        Alert.alert("Offre envoyée", "Le vendeur dispose de 48 h pour répondre.", [
+          { text: "OK" },
+          { text: "Voir mes négociations", onPress: () => navigation.navigate("Negotiations") },
+        ]);
+      }
     } catch (err) {
       Alert.alert("Erreur", err instanceof Error ? err.message : "Envoi impossible.");
     } finally {
@@ -440,14 +474,18 @@ export function ProductDetailScreen() {
           {/* Action Links: Negotiate, WhatsApp, Report */}
           {!isOwner ? (
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
-              {product.item_type === "product" ? (
+              {product.item_type === "product" && product.is_negotiable !== false ? (
                 <View style={{ flex: 1, minWidth: 140 }}>
                   <PrimaryButton
                     title="Négocier le prix"
                     icon="pricetag-outline"
                     variant="secondary"
                     small
-                    onPress={() => setOfferModalVisible(true)}
+                    onPress={() => {
+                      const suggested = Number((Number(product.price) * 0.85).toFixed(2));
+                      setOfferAmount(String(suggested > 0 ? suggested : product.price));
+                      setOfferModalVisible(true);
+                    }}
                   />
                 </View>
               ) : null}
@@ -618,19 +656,58 @@ export function ProductDetailScreen() {
       >
         <View style={[styles.centerBackdrop, { backgroundColor: t.overlayBg }]}>
           <View style={[styles.modalCard, { backgroundColor: t.cardBg }]}>
-            <Text style={{ color: t.textPrimary, fontWeight: "800", fontSize: 17, marginBottom: 8 }}>
+            <Text style={{ color: t.textPrimary, fontWeight: "800", fontSize: 17, marginBottom: 4 }}>
               Proposer un prix
             </Text>
-            <Text style={{ color: t.textMuted, fontSize: 13, marginBottom: 12 }}>
-              Prix affiché : {formatPrice(product.price, product.currency)}
+            <Text style={{ color: t.textMuted, fontSize: 12, marginBottom: 10 }}>
+              Prix affiché : {formatPrice(product.price, product.currency)} · Quantité : {quantity}
             </Text>
+
+            {/* Quick discount presets */}
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
+              {[10, 15, 25].map((pct) => {
+                const listPrice = Number(product.price);
+                const minFloor = Number(product.min_allowed_offer ?? (listPrice > 1 ? listPrice * 0.6 : 0.01));
+                const presetVal = Number((listPrice * (1 - pct / 100)).toFixed(2));
+                if (presetVal < minFloor || presetVal >= listPrice) return null;
+                const active = Math.abs(Number(offerAmount) - presetVal) < 0.01;
+                return (
+                  <TouchableOpacity
+                    key={pct}
+                    onPress={() => setOfferAmount(String(presetVal))}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 7,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: active ? t.accent : t.borderStrong,
+                      backgroundColor: active ? t.accent : t.cardAltBg,
+                    }}
+                  >
+                    <Text style={{ color: active ? "#FFF" : t.textPrimary, fontSize: 12, fontWeight: "700" }}>
+                      -{pct}% ({formatPrice(presetVal, product.currency)})
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
             <InputField
-              label={`Votre offre (${product.currency})`}
+              label={`Votre offre unitaire (${product.currency})`}
               value={offerAmount}
               onChangeText={setOfferAmount}
               keyboardType="numeric"
               placeholder="Ex. 150"
             />
+            <InputField
+              label="Note au vendeur (optionnel)"
+              value={offerNote}
+              onChangeText={setOfferNote}
+              placeholder="Ex. Prêt à commander aujourd'hui"
+            />
+            <Text style={{ color: t.textMuted, fontSize: 11, marginBottom: 12 }}>
+              Minimum : {formatPrice(product.min_allowed_offer ?? Number(product.price) * 0.6, product.currency)} · Délai 48 h · 5 échanges max.
+            </Text>
             <View style={{ flexDirection: "row", gap: 10 }}>
               <View style={{ flex: 1 }}>
                 <PrimaryButton title="Annuler" variant="outline" onPress={() => setOfferModalVisible(false)} />
