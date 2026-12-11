@@ -91,7 +91,7 @@ export async function fetchAdminVerificationRequests() {
 export async function reviewVerificationRequest(
   requestId: string,
   payload: {
-    decision: "approve" | "reject" | "needs_more_info";
+    decision: "approve" | "reject" | "request_more_info";
     notes?: string;
     rejection_reason?: string;
     seller_message?: string;

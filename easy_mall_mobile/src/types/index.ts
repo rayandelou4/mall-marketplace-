@@ -551,12 +551,41 @@ export interface SellerAnalytics {
   conversion_rate: number | null;
 }
 
+export interface AdminAuditLog {
+  id: string;
+  actor_id?: string;
+  actor_username: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  target_label?: string;
+  reason?: string;
+  ip?: string;
+  created_at: string;
+}
+
 export interface AdminStats {
-  users: { total: number; new_last_30_days: number };
+  users: {
+    total: number;
+    new_last_7_days?: number;
+    new_last_30_days: number;
+    staff_count?: number;
+    verified_email_count?: number;
+  };
   sellers: { total: number; individual: number; professional: number };
-  products: { published: number; active_listings: number; pending_moderation: number; sold: number };
+  products: {
+    total?: number;
+    published: number;
+    active_listings: number;
+    pending_moderation: number;
+    rejected_moderation?: number;
+    suspended_listings?: number;
+    services_count?: number;
+    sold: number;
+  };
   verification: { pending: number };
-  orders: { total: number; by_status: Record<string, number> };
+  orders: { total: number; recent_7_days?: number; by_status: Record<string, number> };
+  negotiations?: { total: number; open: number; accepted: number };
   moderation: {
     open_disputes: number;
     open_product_reports: number;
@@ -566,8 +595,56 @@ export interface AdminStats {
   };
   reviews: { total: number };
   revenue: {
+    commission_rate_percent?: number;
     gmv_by_currency: Record<string, number>;
     commissions_by_currency: Record<string, number>;
   };
   top_categories: Array<{ category__name: string; count: number }>;
+  recent_audits?: AdminAuditLog[];
+}
+
+export interface AdminUserRecord {
+  id: string;
+  username: string;
+  email: string;
+  first_name?: string;
+  last_name?: string;
+  city?: string;
+  country?: string;
+  seller_type?: SellerType;
+  shop_name?: string;
+  is_staff: boolean;
+  is_active: boolean;
+  is_email_verified: boolean;
+  is_suspended: boolean;
+  suspension_reason?: string;
+  listings_count: number;
+  orders_count: number;
+  open_disputes_count: number;
+  certifications?: string[];
+  date_joined: string;
+}
+
+export interface AdminProductRecord extends Product {
+  moderation_reason?: string;
+  is_suspended?: boolean;
+}
+
+export interface AdminOrderRecord extends Order {
+  buyer_username?: string;
+  has_dispute?: boolean;
+  admin_note?: string;
+}
+
+export interface AdminCategoryRecord extends Category {
+  product_count?: number;
+}
+
+export interface PlatformSettings {
+  commission_rate_percent: number;
+  auto_approve_listings: boolean;
+  negotiation_floor_percent: number;
+  negotiation_max_offers_per_day: number;
+  loyalty_max_redemption_percent: number;
+  maintenance_banner: string;
 }

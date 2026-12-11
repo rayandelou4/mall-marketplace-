@@ -643,5 +643,14 @@ export function createStore() {
     passwordResetCodes: new Map(), // email -> { code, expiresAt }
     blacklistedRefreshTokens: new Set(),
     messageAttachments: new Map(),
+    adminAuditLogs: [],
+    platformSettings: {
+      commission_rate_percent: 5,
+      auto_approve_listings: true,
+      negotiation_floor_percent: 60,
+      negotiation_max_offers_per_day: 15,
+      loyalty_max_redemption_percent: 20,
+      maintenance_banner: "",
+    },
   };
 }

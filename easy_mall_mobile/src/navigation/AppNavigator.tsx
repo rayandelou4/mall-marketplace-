@@ -135,8 +135,8 @@ export function AppNavigator() {
         <Stack.Screen name="ChatThread" component={ChatThreadScreen} options={{ title: "Conversation" }} />
         <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: "Paramètres" }} />
         <Stack.Screen name="BuyerAssistant" component={BuyerAssistantScreen} options={{ title: "Assistant d'achat" }} />
-        <Stack.Screen name="AdminStats" component={AdminStatsScreen} options={{ title: "Admin · Statistiques" }} />
-        <Stack.Screen name="AdminModeration" component={AdminModerationScreen} options={{ title: "Admin · Modération" }} />
+        <Stack.Screen name="AdminStats" component={AdminStatsScreen} options={{ title: "Admin · Pilotage" }} />
+        <Stack.Screen name="AdminModeration" component={AdminModerationScreen} options={{ title: "Admin · Opérations" }} />
         <Stack.Screen name="HelpAndTerms" component={HelpAndTermsScreen} options={{ title: "Aide & Conditions" }} />
       </Stack.Navigator>
     </NavigationContainer>

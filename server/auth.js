@@ -149,9 +149,16 @@ export function verifyJwt(token) {
 }
 
 export function issueTokens(user) {
+  const tokenVersion = user.token_version || 1;
   return {
-    access: signJwt({ user_id: user.id, username: user.username, token_type: "access" }, 3600),
-    refresh: signJwt({ user_id: user.id, username: user.username, token_type: "refresh" }, 7 * 86400),
+    access: signJwt(
+      { user_id: user.id, username: user.username, token_type: "access", token_version: tokenVersion },
+      3600
+    ),
+    refresh: signJwt(
+      { user_id: user.id, username: user.username, token_type: "refresh", token_version: tokenVersion },
+      7 * 86400
+    ),
   };
 }
 
@@ -267,7 +274,9 @@ export function attachAuth(store) {
       const payload = verifyJwt(token);
       if (payload && payload.token_type === "access") {
         const user = store.users.find((u) => u.id === payload.user_id && u.is_active !== false);
-        if (user && !user.is_suspended) {
+        const currentVersion = user ? user.token_version || 1 : 0;
+        const tokenVersion = payload.token_version || 1;
+        if (user && !user.is_suspended && tokenVersion === currentVersion) {
           req.user = user;
         }
       }
@@ -287,7 +296,7 @@ export function requireStaff(req, res, next) {
   if (!req.user) {
     return res.status(401).json({ detail: "Authentification requise." });
   }
-  if (!req.user.is_staff) {
+  if (!req.user.is_staff || req.user.is_suspended || req.user.is_active === false) {
     return res.status(403).json({ detail: "Accès réservé à l'équipe d'administration." });
   }
   return next();

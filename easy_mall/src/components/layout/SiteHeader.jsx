@@ -24,7 +24,7 @@ function getNavLinks(isAuthenticated, isStaff) {
       { label: "Messages", to: "/messages" },
     );
   }
-  if (isStaff === true) links.push({ label: "Administration", to: "/moderation" });
+  if (isStaff === true) links.push({ label: "Administration", to: "/admin" });
   links.push({ label: "Aide", to: "/aide" });
   return links;
 }
@@ -50,7 +50,7 @@ function getActivityDropdownLinks(isAuthenticated, isStaff) {
     { label: "Litiges", to: "/litiges" },
     { label: "Favoris", to: "/favoris" },
   ];
-  if (isStaff === true) links.push({ label: "Administration", to: "/moderation" });
+  if (isStaff === true) links.push({ label: "Administration", to: "/admin" });
   return links;
 }
 

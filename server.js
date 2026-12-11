@@ -1,4 +1,5 @@
-import "dotenv/config";
+import dotenv from "dotenv";
+dotenv.config({ override: true });
 import crypto from "node:crypto";
 import http from "node:http";
 import path from "node:path";
@@ -49,6 +50,7 @@ import {
   serializeVerificationRequest,
   syncNegotiationExpiration,
 } from "./server/serializers.js";
+import { createAdminRouter, createRateLimiter } from "./server/adminRoutes.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -151,10 +153,56 @@ function getNotificationPreferences(userId) {
   return prefs;
 }
 
+function closeUserWebSockets(userId) {
+  const uid = String(userId);
+  const negSockets = wsNegotiationUsers.get(uid);
+  if (negSockets) {
+    for (const ws of negSockets) {
+      try {
+        ws.close(4003, "Session révoquée");
+      } catch {}
+    }
+    wsNegotiationUsers.delete(uid);
+  }
+  for (const room of wsRooms.values()) {
+    for (const ws of room) {
+      if (String(ws.userId) === uid) {
+        try {
+          ws.close(4003, "Session révoquée");
+        } catch {}
+        room.delete(ws);
+      }
+    }
+  }
+}
+
+function recordAdminAudit(req, { action, target_type, target_id, target_label = "", reason = "", metadata = null }) {
+  const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  const entry = {
+    id: createUuid(),
+    actor_id: req.user?.id || null,
+    actor_username: req.user?.username || "system",
+    action,
+    target_type,
+    target_id: target_id ? String(target_id) : "",
+    target_label: String(target_label || ""),
+    reason: String(reason || ""),
+    ip: forwarded || req.ip || req.socket?.remoteAddress || "",
+    metadata,
+    created_at: new Date().toISOString(),
+  };
+  store.adminAuditLogs.unshift(entry);
+  if (store.adminAuditLogs.length > 500) {
+    store.adminAuditLogs.length = 500;
+  }
+  return entry;
+}
+
 function getOrCreateLoyaltyAccount(userId) {
   let acc = store.loyaltyAccounts.get(userId);
+  const maxPct = Number(store.platformSettings?.loyalty_max_redemption_percent ?? 20);
   if (!acc) {
-    acc = { points_balance: 0, is_active: true, max_redemption_percent: 20 };
+    acc = { points_balance: 0, is_active: true, max_redemption_percent: maxPct };
     store.loyaltyAccounts.set(userId, acc);
   }
   return acc;
@@ -301,7 +349,13 @@ api.post("/accounts/google/", async (req, res) => {
   }
 });
 
-api.post("/accounts/login/", (req, res) => {
+const loginRateLimiter = createRateLimiter({
+  keyPrefix: "auth_login",
+  windowMs: 10 * 60_000,
+  max: 25,
+});
+
+api.post("/accounts/login/", loginRateLimiter, (req, res) => {
   const identifier = String(req.body.email || req.body.username || "").trim().toLowerCase();
   const password = String(req.body.password || "");
   if (!identifier || !password) {
@@ -337,9 +391,11 @@ api.post("/accounts/login/refresh/", (req, res) => {
   if (!payload || payload.token_type !== "refresh") {
     return res.status(401).json({ detail: "Token de rafraîchissement invalide." });
   }
-  const user = store.users.find((u) => u.id === payload.user_id && !u.is_suspended);
-  if (!user) {
-    return res.status(401).json({ detail: "Compte introuvable." });
+  const user = store.users.find(
+    (u) => u.id === payload.user_id && !u.is_suspended && u.is_active !== false
+  );
+  if (!user || (payload.token_version || 1) !== (user.token_version || 1)) {
+    return res.status(401).json({ detail: "Session révoquée ou expirée, reconnectez-vous." });
   }
   const { access } = issueTokens(user);
   return res.json({ access });
@@ -788,7 +844,7 @@ api.post("/catalog/products/", requireAuth, (req, res) => {
     min_offer_price: negCfg.min_offer_price,
     auto_accept_price: negCfg.auto_accept_price,
     status,
-    moderation_status: "approved",
+    moderation_status: store.platformSettings?.auto_approve_listings === false ? "pending" : "approved",
     is_suspended: false,
     views_count: 0,
     favorites_count: 0,
@@ -1976,14 +2032,15 @@ api.post("/negotiations/", requireAuth, (req, res) => {
     });
   }
 
-  // Rolling 24h anti-spam guard (Leboncoin rule: max 15 offers per 24h)
+  // Rolling 24h anti-spam guard (Leboncoin rule: configurable max offers per 24h)
+  const maxOffersPerDay = Number(store.platformSettings?.negotiation_max_offers_per_day ?? 15);
   const dayAgoMs = Date.now() - 24 * 3600_000;
   const recentBuyerOffers = store.negotiations.filter(
     (n) => n.buyer_id === req.user.id && new Date(n.created_at).getTime() >= dayAgoMs
   ).length;
-  if (recentBuyerOffers >= 15) {
+  if (recentBuyerOffers >= maxOffersPerDay) {
     return res.status(429).json({
-      detail: "Limite quotidienne atteinte (15 offres max par tranche de 24 h). Réessayez plus tard.",
+      detail: `Limite quotidienne atteinte (${maxOffersPerDay} offres max par tranche de 24 h). Réessayez plus tard.`,
     });
   }
 
@@ -1998,11 +2055,12 @@ api.post("/negotiations/", requireAuth, (req, res) => {
     });
   }
 
-  // Platform 60% minimum floor (Vinted / Leboncoin max 40% discount rule)
-  const platformMin = listPrice > 1 ? Number((listPrice * 0.6).toFixed(2)) : 0.01;
+  // Platform minimum floor (default 60% = max 40% discount)
+  const floorPct = Number(store.platformSettings?.negotiation_floor_percent ?? 60);
+  const platformMin = listPrice > 1 ? Number((listPrice * (floorPct / 100)).toFixed(2)) : 0.01;
   if (amount < platformMin) {
     return res.status(400).json({
-      detail: `Offre trop basse : le minimum autorisé sur cette annonce est de ${platformMin.toFixed(2)} ${product.currency} (remise max 40 %).`,
+      detail: `Offre trop basse : le minimum autorisé sur cette annonce est de ${platformMin.toFixed(2)} ${product.currency} (plancher ${floorPct} %).`,
     });
   }
 
@@ -2884,12 +2942,37 @@ api.post("/moderation/reports/", requireAuth, (req, res) => {
 api.post("/moderation/reports/:id/decide/", requireStaff, (req, res) => {
   const report = store.productReports.find((r) => r.id === req.params.id);
   if (!report) return res.status(404).json({ detail: "Signalement introuvable." });
-  const decision = req.body.decision;
-  report.status = decision === "reject" ? "rejected" : decision;
-  if (decision === "valid") {
-    const product = store.products.find((p) => p.id === report.product_id);
-    if (product) product.is_suspended = true;
+  const decision = String(req.body.decision || "").trim();
+  const reason = String(req.body.reason || "").trim();
+  if (!["under_review", "valid", "reject"].includes(decision)) {
+    return res.status(400).json({ detail: "Décision de modération invalide." });
   }
+  report.status = decision === "reject" ? "rejected" : decision;
+  report.review_notes = reason;
+  report.reviewed_by = req.user.username;
+  report.reviewed_at = new Date().toISOString();
+
+  const product = store.products.find((p) => p.id === report.product_id);
+  if (decision === "valid" && product) {
+    product.is_suspended = true;
+    product.moderation_reason = reason || "Signalement confirmé par l'équipe de modération.";
+    createNotification(
+      product.seller_id,
+      "listing_moderation",
+      "Annonce suspendue suite à un signalement",
+      `${product.title}${reason ? ` — ${reason}` : ""}`,
+      `/produit/${product.id}`
+    );
+  }
+
+  recordAdminAudit(req, {
+    action: `product_report_${report.status}`,
+    target_type: "report",
+    target_id: report.id,
+    target_label: product?.title || report.product_id,
+    reason: reason || report.status,
+  });
+
   return res.json(serializeProductReport(store, report));
 });
 
@@ -2953,9 +3036,47 @@ api.post("/moderation/disputes/", requireAuth, (req, res) => {
 api.post("/moderation/disputes/:id/review/", requireStaff, (req, res) => {
   const dispute = store.disputes.find((d) => d.id === req.params.id);
   if (!dispute) return res.status(404).json({ detail: "Litige introuvable." });
-  dispute.status = req.body.status || dispute.status;
-  dispute.resolution = String(req.body.resolution || "").trim();
-  dispute.review_notes = dispute.resolution;
+
+  const allowedStatuses = new Set([
+    "open",
+    "waiting_seller",
+    "waiting_buyer",
+    "under_review",
+    "resolved",
+    "rejected",
+    "closed",
+  ]);
+  const nextStatus = String(req.body.status || dispute.status).trim();
+  if (!allowedStatuses.has(nextStatus)) {
+    return res.status(400).json({ detail: "Statut de litige invalide." });
+  }
+  const resolution = String(req.body.resolution || "").trim();
+  if (["resolved", "rejected", "closed"].includes(nextStatus) && resolution.length < 3) {
+    return res.status(400).json({ detail: "Saisissez une justification claire (min. 3 caractères)." });
+  }
+
+  dispute.status = nextStatus;
+  dispute.resolution = resolution;
+  dispute.review_notes = resolution;
+
+  const order = store.orders.find((o) => o.id === dispute.order_id);
+  const refundAction = String(req.body.refund_action || "").trim();
+  if (refundAction === "full" && order) {
+    dispute.refund_status = "refunded";
+    dispute.refund_amount = order.total_amount;
+    order.status = "refunded";
+  } else if (refundAction === "partial" && order) {
+    const partial = Number(req.body.refund_amount);
+    if (!Number.isFinite(partial) || partial <= 0 || partial > Number(order.total_amount)) {
+      return res.status(400).json({ detail: "Montant de remboursement partiel invalide." });
+    }
+    dispute.refund_status = "refunded";
+    dispute.refund_amount = partial.toFixed(2);
+    order.status = "refunded";
+  } else if (nextStatus === "rejected" && order && order.status === "disputed") {
+    order.status = "delivered";
+  }
+
   if (["resolved", "rejected"].includes(dispute.status)) {
     dispute.appeal_allowed = true;
     dispute.appeal_deadline = new Date(Date.now() + 7 * 86400_000).toISOString();
@@ -2969,6 +3090,26 @@ api.post("/moderation/disputes/:id/review/", requireStaff, (req, res) => {
     evidence: [],
     created_at: new Date().toISOString(),
   });
+
+  for (const uid of [dispute.raised_by_id, dispute.seller_id].filter(Boolean)) {
+    createNotification(
+      uid,
+      "dispute_update",
+      `Décision sur le litige #${String(dispute.order_id).slice(0, 8)}`,
+      dispute.resolution || `Statut : ${dispute.status}`,
+      "/litiges"
+    );
+  }
+
+  recordAdminAudit(req, {
+    action: "dispute_review",
+    target_type: "dispute",
+    target_id: dispute.id,
+    target_label: `Litige #${String(dispute.order_id).slice(0, 8)}`,
+    reason: dispute.resolution || nextStatus,
+    metadata: { status: nextStatus, refund_action: refundAction || "none" },
+  });
+
   return res.json(serializeDispute(store, dispute));
 });
 
@@ -3037,15 +3178,76 @@ api.post("/moderation/message-reports/", requireAuth, (req, res) => {
 api.post("/moderation/message-reports/:id/review/", requireStaff, (req, res) => {
   const report = store.messageReports.find((r) => r.id === req.params.id);
   if (!report) return res.status(404).json({ detail: "Signalement introuvable." });
-  report.status = req.body.status || report.status;
+  const allowedStatuses = new Set(["new", "under_review", "valid", "rejected", "closed"]);
+  const nextStatus = String(req.body.status || report.status).trim();
+  if (!allowedStatuses.has(nextStatus)) {
+    return res.status(400).json({ detail: "Statut de signalement invalide." });
+  }
+  report.status = nextStatus;
   report.review_notes = String(req.body.review_notes || "").trim();
+
+  if (req.body.delete_message) {
+    const msg = store.messages.find((m) => m.id === report.message_id);
+    if (msg) msg.is_deleted_for_all = true;
+  }
+
+  recordAdminAudit(req, {
+    action: "message_report_review",
+    target_type: "message_report",
+    target_id: report.id,
+    target_label: `Message #${String(report.message_id).slice(0, 8)}`,
+    reason: report.review_notes || nextStatus,
+    metadata: { status: nextStatus, deleted_message: Boolean(req.body.delete_message) },
+  });
+
   return res.json(serializeMessageReport(store, report));
 });
 
 api.post("/moderation/accounts/:id/suspension/", requireStaff, (req, res) => {
   const target = store.users.find((u) => u.id === req.params.id);
   if (!target) return res.status(404).json({ detail: "Compte introuvable." });
-  target.is_suspended = Boolean(req.body.suspended);
+
+  const suspend = Boolean(req.body.suspended);
+  const reason = String(req.body.reason || "").trim();
+
+  if (target.id === req.user.id && suspend) {
+    return res.status(400).json({ detail: "Vous ne pouvez pas suspendre votre propre compte administrateur." });
+  }
+  if (target.is_staff && suspend) {
+    return res.status(400).json({ detail: "Retirez d'abord les droits administrateur avant de suspendre ce compte." });
+  }
+  if (suspend && reason.length < 3) {
+    return res.status(400).json({ detail: "Un motif de suspension (min. 3 caractères) est obligatoire." });
+  }
+
+  target.is_suspended = suspend;
+  if (suspend) {
+    target.suspension_reason = reason;
+    target.suspended_at = new Date().toISOString();
+    target.suspended_by = req.user.username;
+    target.token_version = (target.token_version || 1) + 1;
+    closeUserWebSockets(target.id);
+  } else {
+    target.suspension_reason = "";
+    target.suspended_at = null;
+    target.suspended_by = "";
+    createNotification(
+      target.id,
+      "account_security",
+      "Compte réactivé",
+      reason || "Votre compte Mall a été réactivé par l'équipe de modération.",
+      "/parametres"
+    );
+  }
+
+  recordAdminAudit(req, {
+    action: suspend ? "user_suspend" : "user_unsuspend",
+    target_type: "user",
+    target_id: target.id,
+    target_label: `@${target.username}`,
+    reason: reason || (suspend ? "Suspension" : "Réactivation"),
+  });
+
   return res.json({ account: serializeUser(store, target, false) });
 });
 
@@ -3154,23 +3356,75 @@ api.post("/seller-verification/admin/verification-requests/:id/review/", require
   const verReq = store.verificationRequests.find((r) => r.id === req.params.id);
   if (!verReq) return res.status(404).json({ detail: "Demande introuvable." });
   const { decision, notes = "", rejection_reason = "", seller_message = "" } = req.body;
+  if (!["approve", "reject", "request_more_info"].includes(decision)) {
+    return res.status(400).json({ detail: "Décision de vérification invalide." });
+  }
+  const cleanNotes = String(notes || "").trim();
+  const cleanReject = String(rejection_reason || cleanNotes).trim();
+  const cleanMsg = String(seller_message || cleanNotes).trim();
+
+  if (decision === "reject" && cleanReject.length < 3) {
+    return res.status(400).json({ detail: "Indiquez un motif de refus clair (min. 3 caractères)." });
+  }
+  if (decision === "request_more_info" && cleanMsg.length < 3) {
+    return res.status(400).json({ detail: "Précisez les informations complémentaires attendues." });
+  }
+
+  verReq.reviewed_by = req.user.username;
+  verReq.reviewed_at = new Date().toISOString();
+
   if (decision === "approve") {
     verReq.status = "approved";
-    store.certifications.push({
-      id: createUuid(),
-      user_id: verReq.user_id,
-      level: verReq.target_level,
-      is_active: true,
-      expires_at: null,
-      granted_at: new Date().toISOString(),
-    });
+    const alreadyGranted = store.certifications.some(
+      (c) => c.user_id === verReq.user_id && c.level === verReq.target_level && c.is_active
+    );
+    if (!alreadyGranted) {
+      store.certifications.push({
+        id: createUuid(),
+        user_id: verReq.user_id,
+        level: verReq.target_level,
+        is_active: true,
+        expires_at: null,
+        granted_at: new Date().toISOString(),
+      });
+    }
+    createNotification(
+      verReq.user_id,
+      "verification",
+      "Vérification vendeur approuvée",
+      "Votre badge de certification est maintenant visible sur votre profil.",
+      "/vendeur"
+    );
   } else if (decision === "reject") {
     verReq.status = "rejected";
-    verReq.rejection_reason = rejection_reason || notes;
+    verReq.rejection_reason = cleanReject;
+    createNotification(
+      verReq.user_id,
+      "verification",
+      "Demande de vérification refusée",
+      cleanReject,
+      "/vendeur"
+    );
   } else {
     verReq.status = "needs_more_info";
-    verReq.seller_message = seller_message || notes;
+    verReq.seller_message = cleanMsg;
+    createNotification(
+      verReq.user_id,
+      "verification",
+      "Informations complémentaires requises",
+      cleanMsg,
+      "/vendeur"
+    );
   }
+
+  recordAdminAudit(req, {
+    action: `verification_${decision}`,
+    target_type: "verification",
+    target_id: verReq.id,
+    target_label: `${verReq.target_level} (${verReq.verification_type})`,
+    reason: cleanReject || cleanMsg || "Vérification approuvée",
+  });
+
   return res.json(serializeVerificationRequest(store, verReq));
 });
 
@@ -3180,22 +3434,45 @@ api.get("/seller-verification/documents/:id/download/", requireAuth, (req, res) 
   if (doc.user_id !== req.user.id && !req.user.is_staff) {
     return res.status(403).json({ detail: "Accès interdit." });
   }
-  res.setHeader("Content-Type", doc.mimetype);
-  res.setHeader("Content-Disposition", `attachment; filename="${doc.originalname}"`);
+  const safeName = sanitizeAttachmentName(doc.originalname, `justificatif-${doc.id}`);
+  res.setHeader("Content-Type", doc.mimetype || "application/octet-stream");
+  res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
   return res.send(doc.buffer);
 });
+
+// --- Admin Back-Office Router ---
+api.use(
+  "/admin",
+  createAdminRouter({
+    store,
+    createUuid,
+    requireStaff,
+    serializeProductList,
+    serializeOrder,
+    createNotification,
+    closeUserWebSockets,
+    recordAdminAudit,
+  })
+);
 
 // --- Analytics ---
 api.get("/analytics/stats/", requireStaff, (_req, res) => {
   const thirtyDaysAgo = Date.now() - 30 * 86400_000;
   const sellersWithListings = new Set(store.products.map((p) => p.seller_id));
   const sellerUsers = store.users.filter((u) => sellersWithListings.has(u.id));
+  const ratePct = Number(store.platformSettings?.commission_rate_percent ?? 5);
   const byStatus = {};
   const gmvByCurrency = {};
+  const commissionsByCurrency = {};
   for (const o of store.orders) {
     byStatus[o.status] = (byStatus[o.status] || 0) + 1;
-    if (o.status !== "cancelled") {
-      gmvByCurrency[o.currency] = (gmvByCurrency[o.currency] || 0) + Number(o.total_amount);
+    if (!["cancelled", "refunded"].includes(o.status)) {
+      const amt = Number(o.total_amount || 0);
+      gmvByCurrency[o.currency] = Number(((gmvByCurrency[o.currency] || 0) + amt).toFixed(2));
+      commissionsByCurrency[o.currency] = Number(
+        ((commissionsByCurrency[o.currency] || 0) + amt * (ratePct / 100)).toFixed(2)
+      );
     }
   }
   const catCounts = new Map();
@@ -3243,7 +3520,7 @@ api.get("/analytics/stats/", requireStaff, (_req, res) => {
     },
     revenue: {
       gmv_by_currency: gmvByCurrency,
-      commissions_by_currency: {},
+      commissions_by_currency: commissionsByCurrency,
     },
     top_categories,
   });
@@ -3518,7 +3795,15 @@ async function startServer() {
     if (/^\/ws\/negotiations\/?$/.test(reqUrl.pathname)) {
       const token = reqUrl.searchParams.get("token");
       const payload = verifyJwt(token);
-      if (!payload || payload.token_type !== "access") {
+      const wsUser = payload
+        ? store.users.find((u) => u.id === payload.user_id && !u.is_suspended && u.is_active !== false)
+        : null;
+      if (
+        !payload ||
+        payload.token_type !== "access" ||
+        !wsUser ||
+        (payload.token_version || 1) !== (wsUser.token_version || 1)
+      ) {
         socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
         socket.destroy();
         return;
@@ -3549,7 +3834,15 @@ async function startServer() {
     const conversationId = match[1];
     const token = reqUrl.searchParams.get("token");
     const payload = verifyJwt(token);
-    if (!payload || payload.token_type !== "access") {
+    const wsChatUser = payload
+      ? store.users.find((u) => u.id === payload.user_id && !u.is_suspended && u.is_active !== false)
+      : null;
+    if (
+      !payload ||
+      payload.token_type !== "access" ||
+      !wsChatUser ||
+      (payload.token_version || 1) !== (wsChatUser.token_version || 1)
+    ) {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();
       return;

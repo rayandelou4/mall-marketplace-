@@ -24,6 +24,7 @@ export function isAiConfigured() {
 
 function toCleanAiError(err) {
   if (err?.statusCode === 503) return err;
+  console.error("[Mall AI] Upstream error:", err?.status || err?.code || "", err?.message || "Unknown AI error");
   const wrapped = new Error(
     "Le service IA est momentanément indisponible. Vérifiez la configuration serveur ou réessayez."
   );

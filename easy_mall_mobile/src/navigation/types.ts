@@ -32,6 +32,18 @@ export type RootStackParamList = {
   Settings: undefined;
   BuyerAssistant: undefined;
   AdminStats: undefined;
-  AdminModeration: undefined;
+  AdminModeration:
+    | {
+        initialTab?:
+          | "reports"
+          | "disputes"
+          | "messages"
+          | "verifications"
+          | "products"
+          | "users"
+          | "orders"
+          | "governance";
+      }
+    | undefined;
   HelpAndTerms: { tab?: "help" | "terms" } | undefined;
 };
