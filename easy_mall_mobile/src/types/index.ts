@@ -2,6 +2,31 @@ export type Currency = "USD" | "CDF" | string;
 export type ItemType = "product" | "service";
 export type SellerType = "individual" | "professional";
 
+export type ProfileThemeId = "indigo" | "emerald" | "amber" | "slate" | "rose";
+export type ProfileLayoutMode = "grid" | "editorial" | "compact";
+
+export interface ProfileSectionsConfig {
+  show_stats?: boolean;
+  show_bio?: boolean;
+  show_delivery?: boolean;
+  show_reviews?: boolean;
+}
+
+export interface ProfileLinksConfig {
+  website?: string;
+  instagram?: string;
+  facebook?: string;
+  tiktok?: string;
+}
+
+export interface ShopPolicies {
+  preparation_time?: string;
+  return_policy?: string;
+  warranty_info?: string;
+  payment_methods?: string[];
+  languages?: string;
+}
+
 export interface User {
   id: string;
   username: string;
@@ -14,10 +39,17 @@ export interface User {
   city?: string;
   country?: string;
   seller_type?: SellerType;
+  seller_type_display?: string;
   shop_name?: string;
   shop_description?: string;
   shop_logo_url?: string;
   shop_cover_url?: string;
+  shop_category?: string;
+  shop_address?: string;
+  shop_email?: string;
+  shop_whatsapp?: string;
+  shop_rccm?: string;
+  shop_policies?: ShopPolicies;
   average_rating?: string;
   total_sales?: number;
   total_purchases?: number;
@@ -26,12 +58,29 @@ export interface User {
   is_email_verified?: boolean;
   has_password?: boolean;
   show_phone_on_listings?: boolean;
+  public_whatsapp?: string | null;
   is_suspended?: boolean;
   date_joined?: string;
   location_display?: string;
-  verification_badges?: Array<{ level: string; label?: string }>;
+  public_location_display?: string;
+  verification_badges?: Array<{ level: string; label?: string; meaning?: string }>;
   certifications?: Array<{ level: string; is_active?: boolean; granted_at?: string }>;
   delivery_modes?: string[];
+  delivery_options?: Array<{
+    id: string;
+    mode: string;
+    mode_label?: string;
+    conditions?: string;
+    fees?: string;
+    estimated_delivery_days?: number | null;
+  }>;
+  profile_theme?: ProfileThemeId;
+  profile_layout?: ProfileLayoutMode;
+  profile_tagline?: string;
+  profile_hours?: string;
+  profile_featured_ids?: string[];
+  profile_sections?: ProfileSectionsConfig;
+  profile_links?: ProfileLinksConfig;
 }
 
 export interface Category {

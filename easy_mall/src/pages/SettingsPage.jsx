@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { CheckCircle2, Lock, Mail, MapPin, Pencil, Plus, Store, Trash2, UserRound } from "lucide-react";
 import { SiteHeader } from "../components/layout/SiteHeader";
 import { SiteFooter } from "../components/layout/SiteFooter";
@@ -18,6 +18,11 @@ import {
 } from "../features/localization/api";
 import { WORLD_COUNTRIES, getCountryAlpha2 } from "../features/localization/countries";
 import { uploadToCloudinary } from "../lib/cloudinary";
+import {
+  SHOP_CATEGORIES,
+  SHOP_PAYMENT_METHODS,
+  SHOP_PREPARATION_TIMES,
+} from "../features/profile/shopConstants";
 import { cx } from "../styles/theme";
 
 const EMPTY_ADDRESS = {
@@ -93,7 +98,22 @@ export default function SettingsPage() {
     country: user?.country || "",
     seller_type: user?.seller_type || "individual",
     shop_name: user?.shop_name || "",
+    shop_category: user?.shop_category || "",
     shop_description: user?.shop_description || "",
+    shop_address: user?.shop_address || "",
+    shop_email: user?.shop_email || "",
+    shop_whatsapp: user?.shop_whatsapp || "",
+    shop_rccm: user?.shop_rccm || "",
+    profile_hours: user?.profile_hours || "",
+    shop_policies: {
+      preparation_time: user?.shop_policies?.preparation_time || "",
+      return_policy: user?.shop_policies?.return_policy || "",
+      warranty_info: user?.shop_policies?.warranty_info || "",
+      payment_methods: Array.isArray(user?.shop_policies?.payment_methods)
+        ? user.shop_policies.payment_methods
+        : [],
+      languages: user?.shop_policies?.languages || "",
+    },
     shop_logo_url: user?.shop_logo_url || "",
     shop_cover_url: user?.shop_cover_url || "",
     show_phone_on_listings: Boolean(user?.show_phone_on_listings),
@@ -109,6 +129,45 @@ export default function SettingsPage() {
   const [selectedCountryId, setSelectedCountryId] = useState("");
   const [selectedCountryCode, setSelectedCountryCode] = useState("");
   const update = (field) => (value) => setForm((f) => ({ ...f, [field]: value }));
+  const updatePolicy = (field) => (value) =>
+    setForm((f) => ({
+      ...f,
+      shop_policies: { ...(f.shop_policies || {}), [field]: value },
+    }));
+
+  useEffect(() => {
+    if (!user) return;
+    setForm({
+      first_name: user.first_name || "",
+      last_name: user.last_name || "",
+      bio: user.bio || "",
+      avatar_url: user.avatar_url || "",
+      city: user.city || "",
+      country: user.country || "",
+      seller_type: user.seller_type || "individual",
+      shop_name: user.shop_name || "",
+      shop_category: user.shop_category || "",
+      shop_description: user.shop_description || "",
+      shop_address: user.shop_address || "",
+      shop_email: user.shop_email || "",
+      shop_whatsapp: user.shop_whatsapp || "",
+      shop_rccm: user.shop_rccm || "",
+      profile_hours: user.profile_hours || "",
+      shop_policies: {
+        preparation_time: user.shop_policies?.preparation_time || "",
+        return_policy: user.shop_policies?.return_policy || "",
+        warranty_info: user.shop_policies?.warranty_info || "",
+        payment_methods: Array.isArray(user.shop_policies?.payment_methods)
+          ? user.shop_policies.payment_methods
+          : [],
+        languages: user.shop_policies?.languages || "",
+      },
+      shop_logo_url: user.shop_logo_url || "",
+      shop_cover_url: user.shop_cover_url || "",
+      show_phone_on_listings: Boolean(user.show_phone_on_listings),
+      phone_number: user.phone_number || "",
+    });
+  }, [user]);
 
   useEffect(() => {
     fetchCountries().then((data) => {
@@ -176,15 +235,68 @@ export default function SettingsPage() {
     }
   }
 
-  async function handleProfileSubmit(e) {
+  async function handlePersonalSubmit(e) {
     e.preventDefault();
     setSavingProfile(true);
     setProfileError(null);
     setProfileNotice(null);
     try {
-      const updated = await updateProfile(form);
+      const updated = await updateProfile({
+        first_name: form.first_name,
+        last_name: form.last_name,
+        bio: form.bio,
+        avatar_url: form.avatar_url,
+        city: form.city,
+        country: form.country,
+        phone_number: form.phone_number,
+      });
       updateUser(updated);
-      setProfileNotice("Profil mis à jour.");
+      setProfileNotice("Profil personnel mis à jour.");
+    } catch (err) {
+      setProfileError(err.message);
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
+  async function handleBoutiqueSubmit(e) {
+    e.preventDefault();
+    if (form.seller_type === "professional" && !String(form.shop_name || "").trim()) {
+      setProfileError("Veuillez indiquer le nom commercial de votre boutique.");
+      return;
+    }
+    setSavingProfile(true);
+    setProfileError(null);
+    setProfileNotice(null);
+    try {
+      const payload =
+        form.seller_type === "professional"
+          ? {
+              seller_type: "professional",
+              shop_name: form.shop_name,
+              shop_category: form.shop_category,
+              shop_description: form.shop_description,
+              shop_address: form.shop_address,
+              shop_email: form.shop_email,
+              shop_whatsapp: form.shop_whatsapp,
+              shop_rccm: form.shop_rccm,
+              profile_hours: form.profile_hours,
+              shop_policies: form.shop_policies,
+              shop_logo_url: form.shop_logo_url,
+              shop_cover_url: form.shop_cover_url,
+              show_phone_on_listings: form.show_phone_on_listings,
+            }
+          : {
+              seller_type: "individual",
+              show_phone_on_listings: form.show_phone_on_listings,
+            };
+      const updated = await updateProfile(payload);
+      updateUser(updated);
+      setProfileNotice(
+        form.seller_type === "professional"
+          ? "Paramètres de votre boutique enregistrés."
+          : "Préférences vendeur particulier enregistrées."
+      );
     } catch (err) {
       setProfileError(err.message);
     } finally {
@@ -474,7 +586,7 @@ export default function SettingsPage() {
                   </div>
                 )}
 
-                <form onSubmit={handleProfileSubmit} className="flex flex-col gap-4">
+                <form onSubmit={handlePersonalSubmit} className="flex flex-col gap-4">
                   {profileError && <Alert type="error">{profileError}</Alert>}
                   {profileNotice && !profileError && <Alert type="success">{profileNotice}</Alert>}
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -482,7 +594,7 @@ export default function SettingsPage() {
                     <TextField label="Nom" value={form.last_name} onChange={update("last_name")} t={t} />
                   </div>
                   <label className="block">
-                    <span className={cx("mb-1 block text-sm font-medium", t.textPrimary)}>Biographie</span>
+                    <span className={cx("mb-1 block text-sm font-medium", t.textPrimary)}>Biographie personnelle</span>
                     <textarea value={form.bio} onChange={(e) => update("bio")(e.target.value)} rows={3} className={inputClass} />
                   </label>
                   <label className="block">
@@ -508,7 +620,7 @@ export default function SettingsPage() {
                     </label>
                     <AreaField label="Province / région" value={form.city} onChange={update("city")} areas={areas} placeholder="Choisir une suggestion ou saisir une région" maxLength={100} t={t} />
                   </div>
-                  <PhoneField label="Téléphone" value={form.phone_number} onChange={update("phone_number")} defaultCountryCode={selectedCountryCode || "CD"} required t={t} />
+                  <PhoneField label="Téléphone principal" value={form.phone_number} onChange={update("phone_number")} defaultCountryCode={selectedCountryCode || "CD"} required t={t} />
                   <Button type="submit" loading={savingProfile || uploadingAvatar} disabled={uploadingAvatar}>Enregistrer le profil</Button>
                 </form>
               </section>
@@ -516,61 +628,288 @@ export default function SettingsPage() {
 
             {activeSection === "boutique" && (
               <section aria-label="Boutique et vendeur" className={cx("rounded-2xl border p-5 sm:p-6", t.cardBorder, t.cardBg)}>
-                <div className="mb-5">
-                  <h2 className={cx("text-lg font-semibold", t.textPrimary)}>Boutique & Vendeur</h2>
-                  <p className={cx("mt-1 text-sm", t.textMuted)}>
-                    Configurez votre statut de vendeur, l’apparence de votre boutique et votre préférence de contact.
-                  </p>
+                <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className={cx("text-lg font-semibold", t.textPrimary)}>Boutique & Statut vendeur</h2>
+                    <p className={cx("mt-1 text-sm", t.textMuted)}>
+                      Choisissez entre un profil particulier simple ou une véritable boutique commerciale complète.
+                    </p>
+                  </div>
+                  {user?.username && (
+                    <Link
+                      to={`/profil/${encodeURIComponent(user.username)}?customize=1`}
+                      className={cx("inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition hover:border-indigo-500", t.border, t.textPrimary)}
+                    >
+                      Personnaliser ma vitrine
+                    </Link>
+                  )}
                 </div>
 
-                <form onSubmit={handleProfileSubmit} className="flex flex-col gap-4">
+                <form onSubmit={handleBoutiqueSubmit} className="flex flex-col gap-5">
                   {profileError && <Alert type="error">{profileError}</Alert>}
                   {profileNotice && !profileError && <Alert type="success">{profileNotice}</Alert>}
-                  <div className={cx("grid grid-cols-2 gap-3 rounded-xl border p-2", t.border)}>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {[
-                      ["individual", "Particulier"],
-                      ["professional", "Commerçant professionnel"],
-                    ].map(([value, label]) => (
-                      <button
-                        key={value}
-                        type="button"
-                        onClick={() => update("seller_type")(value)}
-                        className={cx(
-                          "rounded-lg px-3 py-2 text-sm font-semibold transition",
-                          form.seller_type === value ? "bg-indigo-600 text-white" : t.textMuted
-                        )}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                      {
+                        value: "individual",
+                        title: "Vendeur particulier",
+                        desc: "Profil personnel léger : publiez vos annonces rapidement sans configurateur d'enseigne.",
+                      },
+                      {
+                        value: "professional",
+                        title: "Boutique professionnelle",
+                        desc: "Enseigne, logo, secteur, adresse showroom, horaires, SAV, retours et moyens de paiement.",
+                      },
+                    ].map((opt) => {
+                      const active = form.seller_type === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => update("seller_type")(opt.value)}
+                          className={cx(
+                            "rounded-2xl border p-4 text-left transition",
+                            active
+                              ? "border-indigo-600 bg-indigo-600 text-white"
+                              : cx(t.border, t.textPrimary, "hover:border-indigo-400")
+                          )}
+                        >
+                          <span className="block text-sm font-semibold">{opt.title}</span>
+                          <span className={cx("mt-1 block text-xs leading-relaxed", active ? "text-indigo-100" : t.textMuted)}>
+                            {opt.desc}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <TextField label="Nom commercial de la boutique" value={form.shop_name} onChange={update("shop_name")} t={t} />
-                  <label className="block">
-                    <span className={cx("mb-1 block text-sm font-medium", t.textPrimary)}>Description de la boutique</span>
-                    <textarea value={form.shop_description} onChange={(e) => update("shop_description")(e.target.value)} rows={3} className={inputClass} />
-                  </label>
-                  {[["shop_logo_url", "Logo de la boutique", "logo"], ["shop_cover_url", "Bannière de la boutique", "cover"]].map(([field, label, key]) => (
-                    <label key={field} className="block">
-                      <span className={cx("mb-1 block text-sm font-medium", t.textPrimary)}>{label}</span>
-                      <input type="file" accept="image/*" onChange={(event) => handleShopImageChange(field, event.target.files?.[0])} className={cx("w-full rounded-xl border px-3 py-2 text-sm", t.border, t.inputBg, t.textPrimary)} />
-                      {uploadingShopImage[key] && <span className={cx("mt-1 block text-xs", t.textMuted)}>Téléchargement…</span>}
-                      {form[field] && <img src={form[field]} alt={`Aperçu : ${label}`} className={cx("mt-2 w-full object-cover", key === "logo" ? "h-20 w-20 rounded-full" : "h-28 rounded-lg")} />}
-                    </label>
-                  ))}
-                  <label className={cx("flex items-start gap-3 rounded-xl border p-4 text-sm", t.border)}>
-                    <input
-                      type="checkbox"
-                      checked={form.show_phone_on_listings}
-                      onChange={(event) => update("show_phone_on_listings")(event.target.checked)}
-                      className="mt-0.5 h-4 w-4 accent-indigo-600"
-                    />
-                    <span>
-                      <span className={cx("block font-medium", t.textPrimary)}>Autoriser le contact WhatsApp direct</span>
-                      <span className={cx("mt-1 block text-xs", t.textMuted)}>Votre numéro sera visible aux acheteurs connectés sur vos annonces.</span>
-                    </span>
-                  </label>
+
+                  {form.seller_type === "individual" ? (
+                    <div className={cx("flex flex-col gap-4 rounded-2xl border p-4", t.border)}>
+                      <div>
+                        <h3 className={cx("text-sm font-semibold", t.textPrimary)}>Mode Vendeur particulier actif</h3>
+                        <p className={cx("mt-1 text-xs leading-relaxed", t.textMuted)}>
+                          Votre nom et votre biographie du « Profil personnel » sont utilisés pour vos annonces. Passez en Boutique professionnelle ci-dessus si vous exploitez un commerce régulier.
+                        </p>
+                      </div>
+
+                      <label className={cx("flex items-start gap-3 rounded-xl border p-3.5 text-sm", t.border)}>
+                        <input
+                          type="checkbox"
+                          checked={form.show_phone_on_listings}
+                          onChange={(event) => update("show_phone_on_listings")(event.target.checked)}
+                          className="mt-0.5 h-4 w-4 accent-indigo-600"
+                        />
+                        <span>
+                          <span className={cx("block font-medium", t.textPrimary)}>Autoriser le contact WhatsApp sur mes annonces</span>
+                          <span className={cx("mt-0.5 block text-xs", t.textMuted)}>
+                            Utilise votre téléphone principal ({form.phone_number || "non renseigné dans Profil personnel"}).
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                  ) : (
+                    <>
+                      {/* 1. Identité & Branding Boutique */}
+                      <div className={cx("flex flex-col gap-4 rounded-2xl border p-4 sm:p-5", t.border)}>
+                        <h3 className={cx("text-sm font-semibold", t.textPrimary)}>1. Identité & Image de marque</h3>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <TextField
+                            label="Nom commercial de la boutique"
+                            value={form.shop_name}
+                            onChange={update("shop_name")}
+                            placeholder="Ex. Atelier Amina Kinshasa"
+                            required
+                            t={t}
+                          />
+                          <label className="block">
+                            <span className={cx("mb-1 block text-sm font-medium", t.textPrimary)}>Secteur d&apos;activité</span>
+                            <select value={form.shop_category} onChange={(e) => update("shop_category")(e.target.value)} className={inputClass}>
+                              <option value="">Sélectionner un secteur</option>
+                              {SHOP_CATEGORIES.map((cat) => (
+                                <option key={cat} value={cat}>{cat}</option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                        <label className="block">
+                          <span className={cx("mb-1 block text-sm font-medium", t.textPrimary)}>Présentation de la boutique</span>
+                          <textarea
+                            value={form.shop_description}
+                            onChange={(e) => update("shop_description")(e.target.value)}
+                            rows={3}
+                            placeholder="Présentez votre enseigne, vos produits phares et ce qui distingue votre service…"
+                            className={inputClass}
+                          />
+                        </label>
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                          {[["shop_logo_url", "Logo officiel de la boutique", "logo"], ["shop_cover_url", "Bannière de la boutique", "cover"]].map(([field, label, key]) => (
+                            <label key={field} className="block">
+                              <span className={cx("mb-1 block text-sm font-medium", t.textPrimary)}>{label}</span>
+                              <input type="file" accept="image/*" onChange={(event) => handleShopImageChange(field, event.target.files?.[0])} className={cx("w-full rounded-xl border px-3 py-2 text-sm", t.border, t.inputBg, t.textPrimary)} />
+                              {uploadingShopImage[key] && <span className={cx("mt-1 block text-xs", t.textMuted)}>Téléchargement…</span>}
+                              {form[field] && <img src={form[field]} alt={`Aperçu : ${label}`} className={cx("mt-2 object-cover", key === "logo" ? "h-16 w-16 rounded-full" : "h-24 w-full rounded-lg")} />}
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* 2. Point de vente & Coordonnées Pro */}
+                      <div className={cx("flex flex-col gap-4 rounded-2xl border p-4 sm:p-5", t.border)}>
+                        <h3 className={cx("text-sm font-semibold", t.textPrimary)}>2. Point de vente & Contact professionnel</h3>
+                        <TextField
+                          label="Adresse physique / Showroom / Point de retrait"
+                          value={form.shop_address}
+                          onChange={update("shop_address")}
+                          placeholder="Ex. Avenue du Commerce 42, Gombe, Kinshasa"
+                          t={t}
+                        />
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <TextField
+                            label="Horaires d'ouverture"
+                            value={form.profile_hours}
+                            onChange={update("profile_hours")}
+                            placeholder="Ex. Lun–Sam · 8h30–18h30"
+                            t={t}
+                          />
+                          <TextField
+                            label="E-mail du service client (optionnel)"
+                            type="email"
+                            value={form.shop_email}
+                            onChange={update("shop_email")}
+                            placeholder="contact@maboutique.cd"
+                            t={t}
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
+                          <PhoneField
+                            label="WhatsApp dédié à la boutique (optionnel)"
+                            value={form.shop_whatsapp}
+                            onChange={update("shop_whatsapp")}
+                            defaultCountryCode={selectedCountryCode || "CD"}
+                            hint="Laissez vide pour utiliser votre téléphone principal."
+                            t={t}
+                          />
+                          <TextField
+                            label="N° RCCM / Registre commerce (facultatif)"
+                            value={form.shop_rccm}
+                            onChange={update("shop_rccm")}
+                            placeholder="Ex. CD/KIN/RCCM/..."
+                            t={t}
+                          />
+                        </div>
+                        {form.phone_number && form.shop_whatsapp !== form.phone_number && (
+                          <button
+                            type="button"
+                            onClick={() => update("shop_whatsapp")(form.phone_number)}
+                            className="self-start text-xs font-semibold text-indigo-600 hover:underline"
+                          >
+                            Copier mon numéro principal ({form.phone_number}) pour le WhatsApp boutique
+                          </button>
+                        )}
+                      </div>
+
+                      {/* 3. Garanties & Conditions Commerciales */}
+                      <div className={cx("flex flex-col gap-4 rounded-2xl border p-4 sm:p-5", t.border)}>
+                        <h3 className={cx("text-sm font-semibold", t.textPrimary)}>3. Engagements & Conditions commerciales</h3>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <label className="block">
+                            <span className={cx("mb-1 block text-sm font-medium", t.textPrimary)}>Délai de préparation / expédition</span>
+                            <select
+                              value={form.shop_policies?.preparation_time || ""}
+                              onChange={(e) => updatePolicy("preparation_time")(e.target.value)}
+                              className={inputClass}
+                            >
+                              <option value="">Non précisé</option>
+                              {SHOP_PREPARATION_TIMES.map((item) => (
+                                <option key={item} value={item}>{item}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <TextField
+                            label="Langues d'accueil"
+                            value={form.shop_policies?.languages || ""}
+                            onChange={updatePolicy("languages")}
+                            placeholder="Ex. Français, Lingala, Anglais"
+                            t={t}
+                          />
+                        </div>
+                        <label className="block">
+                          <span className={cx("mb-1 block text-sm font-medium", t.textPrimary)}>Politique de retour et d&apos;échange</span>
+                          <textarea
+                            rows={2}
+                            value={form.shop_policies?.return_policy || ""}
+                            onChange={(e) => updatePolicy("return_policy")(e.target.value)}
+                            placeholder="Ex. Échange possible sous 7 jours avec emballage d'origine."
+                            className={inputClass}
+                          />
+                        </label>
+                        <label className="block">
+                          <span className={cx("mb-1 block text-sm font-medium", t.textPrimary)}>Garantie & Service après-vente (SAV)</span>
+                          <textarea
+                            rows={2}
+                            value={form.shop_policies?.warranty_info || ""}
+                            onChange={(e) => updatePolicy("warranty_info")(e.target.value)}
+                            placeholder="Ex. Garantie boutique 3 mois sur tous les appareils."
+                            className={inputClass}
+                          />
+                        </label>
+                        <div>
+                          <span className={cx("mb-2 block text-sm font-medium", t.textPrimary)}>Modes de paiement acceptés</span>
+                          <div className="flex flex-wrap gap-2">
+                            {SHOP_PAYMENT_METHODS.map((method) => {
+                              const selected = (form.shop_policies?.payment_methods || []).includes(method);
+                              return (
+                                <button
+                                  key={method}
+                                  type="button"
+                                  onClick={() => {
+                                    const current = form.shop_policies?.payment_methods || [];
+                                    updatePolicy("payment_methods")(
+                                      selected ? current.filter((m) => m !== method) : [...current, method]
+                                    );
+                                  }}
+                                  className={cx(
+                                    "rounded-xl border px-3 py-1.5 text-xs font-semibold transition",
+                                    selected
+                                      ? "border-indigo-600 bg-indigo-600 text-white"
+                                      : cx(t.border, t.textSecondary)
+                                  )}
+                                >
+                                  {method}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <label className={cx("flex items-start gap-3 rounded-xl border p-3.5 text-sm", t.border)}>
+                          <input
+                            type="checkbox"
+                            checked={form.show_phone_on_listings}
+                            onChange={(event) => update("show_phone_on_listings")(event.target.checked)}
+                            className="mt-0.5 h-4 w-4 accent-indigo-600"
+                          />
+                          <span>
+                            <span className={cx("block font-medium", t.textPrimary)}>Afficher le bouton WhatsApp sur toutes mes annonces</span>
+                            <span className={cx("mt-0.5 block text-xs", t.textMuted)}>Permet aux acheteurs connectés de contacter rapidement votre boutique.</span>
+                          </span>
+                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap gap-3 text-xs font-semibold">
+                        <Link to="/vendeur?section=localization" className="text-indigo-600 hover:underline">
+                          Configurer zones & frais de livraison →
+                        </Link>
+                        <Link to="/vendeur?section=verification" className="text-indigo-600 hover:underline">
+                          Demander le badge Commerçant vérifié →
+                        </Link>
+                      </div>
+                    </>
+                  )}
+
                   <Button type="submit" loading={savingProfile || uploadingShopImage.logo || uploadingShopImage.cover} disabled={uploadingShopImage.logo || uploadingShopImage.cover}>
-                    Enregistrer la boutique
+                    {form.seller_type === "professional" ? "Enregistrer ma boutique" : "Enregistrer mes préférences"}
                   </Button>
                 </form>
               </section>

@@ -301,10 +301,12 @@ export default function ListingFormPage() {
         const url = await uploadToCloudinary(file);
         setForm((current) => ({ ...current, [field]: url }));
       } catch (err) {
-        setAssistantError(
-          err.message ||
-            "Photo prête localement pour l'IA (hébergement d'image externe non configuré)."
-        );
+        setLocalFiles((current) => ({ ...current, [field]: null }));
+        setLocalPreviews((current) => {
+          if (current[field]) URL.revokeObjectURL(current[field]);
+          return { ...current, [field]: "" };
+        });
+        setError(err.message || "Le téléchargement de la photo a échoué.");
       } finally {
         setUploadingImages((current) => ({ ...current, [field]: false }));
       }

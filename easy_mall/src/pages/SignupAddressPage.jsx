@@ -13,8 +13,8 @@ import { cx } from "../styles/theme";
 const EMPTY_ADDRESS = {
   label: "",
   countryId: "",
-  countryCode: "",
-  countryName: "",
+  countryCode: "CD",
+  countryName: "République démocratique du Congo",
   areaName: "",
   streetAddress: "",
   landmark: "",
@@ -23,9 +23,10 @@ const EMPTY_ADDRESS = {
 
 export default function SignupAddressPage() {
   const { t } = useTheme();
-  const { isAuthenticated, user, bootstrapping } = useAuth();
+  const { isAuthenticated, user, bootstrapping, updateUser } = useAuth();
   const navigate = useNavigate();
   const [address, setAddress] = useState(EMPTY_ADDRESS);
+  const [useAccountPhone, setUseAccountPhone] = useState(Boolean(user?.phone_number));
   const [countries, setCountries] = useState([]);
   const [areas, setAreas] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -37,6 +38,18 @@ export default function SignupAddressPage() {
       navigate("/auth", { replace: true });
     }
   }, [bootstrapping, isAuthenticated, navigate, user?.is_email_verified]);
+
+  useEffect(() => {
+    if (!user) return;
+    setAddress((current) => ({
+      ...current,
+      areaName: current.areaName || user.city || "",
+      phoneNumber: current.phoneNumber || user.phone_number || "",
+    }));
+    if (user.phone_number) {
+      setUseAccountPhone(true);
+    }
+  }, [user]);
 
   useEffect(() => {
     fetchCountries().then(setCountries).catch(() => setCountries([]));
@@ -76,8 +89,11 @@ export default function SignupAddressPage() {
     event.preventDefault();
     setLoading(true);
     setError(null);
+    const resolvedPhone = useAccountPhone && user?.phone_number
+      ? user.phone_number
+      : address.phoneNumber;
     try {
-      await createPrivateAddress({
+      const created = await createPrivateAddress({
         label: address.label,
         ...(address.countryId
           ? { country_id: address.countryId }
@@ -86,9 +102,12 @@ export default function SignupAddressPage() {
         administrative_area_name: address.areaName,
         street_address: address.streetAddress,
         landmark: address.landmark,
-        phone_number: address.phoneNumber,
+        phone_number: resolvedPhone,
         is_default: true,
       });
+      if (!user?.phone_number && created?.phone_number) {
+        updateUser({ phone_number: created.phone_number });
+      }
       navigate("/", { replace: true });
     } catch (requestError) {
       setError(requestError.message || "Impossible d’enregistrer cette adresse.");
@@ -138,7 +157,48 @@ export default function SignupAddressPage() {
           />
           <TextField label="Adresse détaillée" value={address.streetAddress} onChange={(value) => update("streetAddress", value)} placeholder="Avenue, numéro ou repère" required maxLength={255} t={t} />
           <TextField label="Repère (facultatif)" value={address.landmark} onChange={(value) => update("landmark", value)} placeholder="Près du marché" maxLength={255} t={t} />
-          <PhoneField label="Téléphone (facultatif)" value={address.phoneNumber} onChange={(value) => update("phoneNumber", value)} defaultCountryCode={address.countryCode || "CD"} t={t} />
+
+          {user?.phone_number ? (
+            <div className={cx("rounded-xl border p-3.5 text-sm", t.border)}>
+              <label className="flex items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={useAccountPhone}
+                  onChange={(e) => setUseAccountPhone(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-indigo-600"
+                />
+                <span>
+                  <span className={cx("block font-medium", t.textPrimary)}>
+                    Utiliser votre numéro enregistré ({user.phone_number})
+                  </span>
+                  <span className={cx("block text-xs", t.textMuted)}>
+                    Déjà sauvegardé à l’inscription. Décochez uniquement pour indiquer un autre numéro de réception.
+                  </span>
+                </span>
+              </label>
+              {!useAccountPhone && (
+                <div className="mt-3">
+                  <PhoneField
+                    label="Autre numéro pour la livraison"
+                    value={address.phoneNumber}
+                    onChange={(value) => update("phoneNumber", value)}
+                    defaultCountryCode={address.countryCode || "CD"}
+                    t={t}
+                  />
+                </div>
+              )}
+            </div>
+          ) : (
+            <PhoneField
+              label="Téléphone de contact (facultatif)"
+              value={address.phoneNumber}
+              onChange={(value) => update("phoneNumber", value)}
+              defaultCountryCode={address.countryCode || "CD"}
+              hint="Sera également enregistré sur votre profil pour vos livraisons."
+              t={t}
+            />
+          )}
+
           <Button type="submit" loading={loading} disabled={loading || !address.countryCode || !address.streetAddress.trim()}>
             Enregistrer mon adresse
           </Button>

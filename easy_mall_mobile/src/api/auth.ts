@@ -5,6 +5,10 @@ export async function fetchAuthConfigApi() {
   return request<{
     google_enabled: boolean;
     google_client_id: string;
+    google_ios_client_id?: string;
+    google_android_client_id?: string;
+    cloudinary_cloud_name?: string;
+    cloudinary_upload_preset?: string;
     email_provider: string;
     real_email_enabled: boolean;
   }>("/accounts/auth-config/", {

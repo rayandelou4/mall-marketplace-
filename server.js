@@ -13,10 +13,18 @@ import { WebSocketServer } from "ws";
 import { createStore, createUuid, DELIVERY_MODE_LABELS } from "./server/store.js";
 import {
   attachAuth,
-  getAllowedGoogleClientIds,
+  getCloudinaryPublicConfig,
+  getGoogleClientConfig,
   issueTokens,
+  normalizePhoneNumber,
+  normalizeProfileLinks,
+  normalizeProfileSections,
+  normalizeShopPolicies,
+  PROFILE_LAYOUTS,
+  PROFILE_THEMES,
   requireAuth,
   requireStaff,
+  sanitizeShopEmail,
   serializeUser,
   verifyGoogleCredentials,
   verifyJwt,
@@ -258,18 +266,175 @@ function sanitizeSafeExternalUrl(raw) {
   return "";
 }
 
+function sanitizeSafeMediaUrl(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  if (value.startsWith("/")) return value;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(value)) {
+    return value.length <= 2_500_000 ? value : "";
+  }
+  return sanitizeSafeExternalUrl(value);
+}
+
+function detectRasterImageMime(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return "image/jpeg";
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  // GIF: GIF87a / GIF89a
+  if (
+    buffer[0] === 0x47 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x38
+  ) {
+    return "image/gif";
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  // ISO BMFF (AVIF / HEIC / HEIF): ....ftyp(avif|avis|heic|heix|hevc|mif1|msf1)
+  if (buffer.subarray(4, 8).toString("ascii") === "ftyp") {
+    const brand = buffer.subarray(8, 12).toString("ascii").toLowerCase();
+    if (brand === "avif" || brand === "avis") return "image/avif";
+    if (["heic", "heix", "hevc", "hevx", "mif1", "msf1"].includes(brand)) {
+      return "image/heic";
+    }
+  }
+  return null;
+}
+
+const googleAuthRateLimiter = createRateLimiter({
+  keyPrefix: "auth_google",
+  windowMs: 10 * 60_000,
+  max: 30,
+});
+
+const mediaUploadRateLimiter = createRateLimiter({
+  keyPrefix: "media_upload",
+  windowMs: 10 * 60_000,
+  max: 40,
+});
+
+const signupAvatarRateLimiter = createRateLimiter({
+  keyPrefix: "signup_avatar_upload",
+  windowMs: 10 * 60_000,
+  max: 15,
+});
+
+// --- Media fallback upload / serving ---
+api.post("/media/upload/", mediaUploadRateLimiter, (req, res, next) => {
+  const isSignupAvatar = !req.user && req.query?.purpose === "signup_avatar";
+  if (!req.user && !isSignupAvatar) {
+    return res.status(401).json({ detail: "Authentification requise pour téléverser un média." });
+  }
+  if (isSignupAvatar) {
+    return signupAvatarRateLimiter(req, res, next);
+  }
+  return next();
+}, upload.single("file"), (req, res) => {
+  const file = req.file;
+  if (!file || !file.buffer?.length) {
+    return res.status(400).json({ detail: "Aucun fichier image reçu." });
+  }
+  const maxBytes = req.user ? 10 * 1024 * 1024 : 3 * 1024 * 1024;
+  if (file.buffer.length > maxBytes) {
+    return res.status(400).json({
+      detail: req.user ? "L'image ne doit pas dépasser 10 Mo." : "La photo de profil ne doit pas dépasser 3 Mo.",
+    });
+  }
+  const detectedMime = detectRasterImageMime(file.buffer);
+  if (!detectedMime) {
+    return res.status(400).json({
+      detail: "Format d'image non pris en charge (JPEG, PNG, WebP, GIF, AVIF ou HEIC uniquement).",
+    });
+  }
+
+  const id = createUuid();
+  const extMap = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/avif": ".avif",
+    "image/heic": ".heic",
+  };
+  const safeBase = path
+    .basename(String(file.originalname || "image"), path.extname(String(file.originalname || "")))
+    .replace(/[^\w.\-]/g, "_")
+    .slice(0, 48) || "image";
+  const safeName = `${safeBase}${extMap[detectedMime] || ".jpg"}`;
+
+  store.mediaAssets.set(id, {
+    id,
+    buffer: file.buffer,
+    mimeType: detectedMime,
+    originalName: safeName,
+    size: file.buffer.length,
+    uploaderId: req.user?.id || null,
+    createdAt: Date.now(),
+  });
+  store.mediaAssetOrder.push(id);
+  while (store.mediaAssetOrder.length > 200) {
+    const oldestId = store.mediaAssetOrder.shift();
+    if (oldestId) store.mediaAssets.delete(oldestId);
+  }
+
+  return res.status(201).json({
+    id,
+    url: `/api/v1/media/${id}/`,
+    mime_type: detectedMime,
+    size: file.buffer.length,
+  });
+});
+
+api.get("/media/:id/", (req, res) => {
+  const asset = store.mediaAssets.get(req.params.id);
+  if (!asset) {
+    return res.status(404).json({ detail: "Image introuvable." });
+  }
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.setHeader("Content-Type", asset.mimeType);
+  res.setHeader("Content-Disposition", `inline; filename="${asset.originalName}"`);
+  return res.send(asset.buffer);
+});
+
 // --- Accounts ---
 api.get("/accounts/auth-config/", (_req, res) => {
-  const clientIds = getAllowedGoogleClientIds();
+  const googleCfg = getGoogleClientConfig();
+  const cloudinaryCfg = getCloudinaryPublicConfig();
   return res.json({
-    google_enabled: clientIds.length > 0,
-    google_client_id: clientIds[0] || "",
+    google_enabled: googleCfg.allClientIds.length > 0,
+    google_client_id: googleCfg.webClientId,
+    google_ios_client_id: googleCfg.iosClientId,
+    google_android_client_id: googleCfg.androidClientId,
+    cloudinary_cloud_name: cloudinaryCfg.cloudName,
+    cloudinary_upload_preset: cloudinaryCfg.uploadPreset,
     email_provider: getEmailProvider(),
     real_email_enabled: isRealEmailConfigured(),
   });
 });
 
-api.post("/accounts/google/", async (req, res) => {
+api.post("/accounts/google/", googleAuthRateLimiter, async (req, res) => {
   try {
     const idToken = String(req.body.id_token || req.body.credential || "").trim();
     const accessToken = String(req.body.access_token || "").trim();
@@ -281,8 +446,8 @@ api.post("/accounts/google/", async (req, res) => {
         u.email.toLowerCase() === profile.email
     );
 
-    if (user && user.is_suspended) {
-      return res.status(403).json({ detail: "Ce compte est actuellement suspendu." });
+    if (user && (user.is_suspended || user.is_active === false)) {
+      return res.status(403).json({ detail: "Ce compte est actuellement suspendu ou désactivé." });
     }
 
     let isNewUser = false;
@@ -418,6 +583,16 @@ api.post("/accounts/register/", async (req, res) => {
     return res.status(400).json({ username: ["Ce nom d'utilisateur est déjà pris."] });
   }
 
+  const sellerType = req.body.seller_type === "professional" ? "professional" : "individual";
+  if (sellerType === "professional" && !String(req.body.shop_name || "").trim()) {
+    return res.status(400).json({ detail: "Veuillez indiquer le nom commercial de votre boutique." });
+  }
+  const cleanPhone = normalizePhoneNumber(req.body.phone_number);
+  if (req.body.phone_number && String(req.body.phone_number).trim() && !cleanPhone) {
+    return res.status(400).json({ detail: "Veuillez saisir un numéro de téléphone valide (au moins 6 chiffres)." });
+  }
+  const cleanShopWhatsapp = normalizePhoneNumber(req.body.shop_whatsapp) || (sellerType === "professional" ? cleanPhone : "");
+
   const newUser = {
     id: createUuid(),
     username,
@@ -426,16 +601,23 @@ api.post("/accounts/register/", async (req, res) => {
     password_hash: bcrypt.hashSync(password, 8),
     first_name: String(req.body.first_name || "").trim(),
     last_name: String(req.body.last_name || "").trim(),
-    phone_number: String(req.body.phone_number || "").trim(),
-    avatar_url: sanitizeSafeExternalUrl(req.body.avatar_url),
-    bio: "",
+    phone_number: cleanPhone,
+    avatar_url: sanitizeSafeMediaUrl(req.body.avatar_url),
+    bio: String(req.body.bio || "").trim().slice(0, 600),
     city: String(req.body.city || "").trim(),
     country: String(req.body.country || "République démocratique du Congo").trim(),
-    seller_type: req.body.seller_type === "professional" ? "professional" : "individual",
-    shop_name: String(req.body.shop_name || "").trim(),
-    shop_description: "",
-    shop_logo_url: "",
-    shop_cover_url: "",
+    seller_type: sellerType,
+    shop_name: sellerType === "professional" ? String(req.body.shop_name || "").trim() : "",
+    shop_category: sellerType === "professional" ? String(req.body.shop_category || "").trim().slice(0, 80) : "",
+    shop_description: sellerType === "professional" ? String(req.body.shop_description || "").trim().slice(0, 1200) : "",
+    shop_address: sellerType === "professional" ? String(req.body.shop_address || "").trim().slice(0, 200) : "",
+    shop_email: sellerType === "professional" ? sanitizeShopEmail(req.body.shop_email) : "",
+    shop_whatsapp: sellerType === "professional" ? cleanShopWhatsapp : "",
+    shop_rccm: sellerType === "professional" ? String(req.body.shop_rccm || "").trim().slice(0, 80) : "",
+    shop_policies: sellerType === "professional" ? normalizeShopPolicies(req.body.shop_policies) : normalizeShopPolicies(null),
+    profile_hours: sellerType === "professional" ? String(req.body.profile_hours || "").trim().slice(0, 100) : "",
+    shop_logo_url: sellerType === "professional" ? sanitizeSafeMediaUrl(req.body.shop_logo_url) : "",
+    shop_cover_url: sellerType === "professional" ? sanitizeSafeMediaUrl(req.body.shop_cover_url) : "",
     average_rating: "0.00",
     total_sales: 0,
     total_purchases: 0,
@@ -637,20 +819,115 @@ api.patch("/accounts/me/", requireAuth, (req, res) => {
     "avatar_url",
     "city",
     "country",
-    "seller_type",
     "shop_name",
     "shop_description",
     "shop_logo_url",
     "shop_cover_url",
     "show_phone_on_listings",
-    "phone_number",
     "theme_preference",
   ];
+  const mediaFields = new Set(["avatar_url", "shop_logo_url", "shop_cover_url"]);
   for (const field of editable) {
     if (req.body[field] !== undefined) {
-      req.user[field] = req.body[field];
+      req.user[field] = mediaFields.has(field)
+        ? sanitizeSafeMediaUrl(req.body[field])
+        : req.body[field];
     }
   }
+
+  if (req.body.seller_type !== undefined) {
+    req.user.seller_type = req.body.seller_type === "professional" ? "professional" : "individual";
+  }
+
+  if (req.body.phone_number !== undefined) {
+    const rawPhone = String(req.body.phone_number || "").trim();
+    if (!rawPhone) {
+      req.user.phone_number = "";
+    } else {
+      const normalized = normalizePhoneNumber(rawPhone);
+      if (!normalized) {
+        return res.status(400).json({ detail: "Veuillez saisir un numéro de téléphone valide (au moins 6 chiffres)." });
+      }
+      req.user.phone_number = normalized;
+    }
+  }
+
+  if (req.body.shop_category !== undefined) {
+    req.user.shop_category = String(req.body.shop_category || "").trim().slice(0, 80);
+  }
+  if (req.body.shop_address !== undefined) {
+    req.user.shop_address = String(req.body.shop_address || "").trim().slice(0, 200);
+  }
+  if (req.body.shop_email !== undefined) {
+    req.user.shop_email = sanitizeShopEmail(req.body.shop_email);
+  }
+  if (req.body.shop_whatsapp !== undefined) {
+    const rawShopWa = String(req.body.shop_whatsapp || "").trim();
+    if (!rawShopWa) {
+      req.user.shop_whatsapp = "";
+    } else {
+      const normalizedShopWa = normalizePhoneNumber(rawShopWa);
+      if (!normalizedShopWa) {
+        return res.status(400).json({ detail: "Veuillez saisir un numéro WhatsApp boutique valide (au moins 6 chiffres)." });
+      }
+      req.user.shop_whatsapp = normalizedShopWa;
+    }
+  }
+  if (req.body.shop_rccm !== undefined) {
+    req.user.shop_rccm = String(req.body.shop_rccm || "").trim().slice(0, 80);
+  }
+  if (req.body.shop_policies !== undefined) {
+    const currentPolicies = normalizeShopPolicies(req.user.shop_policies);
+    req.user.shop_policies = normalizeShopPolicies({
+      ...currentPolicies,
+      ...(req.body.shop_policies && typeof req.body.shop_policies === "object"
+        ? req.body.shop_policies
+        : {}),
+    });
+  }
+
+  if (req.body.profile_theme !== undefined) {
+    const theme = String(req.body.profile_theme || "").trim();
+    req.user.profile_theme = PROFILE_THEMES.has(theme) ? theme : "indigo";
+  }
+  if (req.body.profile_layout !== undefined) {
+    const layout = String(req.body.profile_layout || "").trim();
+    req.user.profile_layout = PROFILE_LAYOUTS.has(layout) ? layout : "grid";
+  }
+  if (req.body.profile_tagline !== undefined) {
+    req.user.profile_tagline = String(req.body.profile_tagline || "").trim().slice(0, 140);
+  }
+  if (req.body.profile_hours !== undefined) {
+    req.user.profile_hours = String(req.body.profile_hours || "").trim().slice(0, 100);
+  }
+  if (req.body.profile_featured_ids !== undefined) {
+    const ownedIds = new Set(
+      store.products.filter((p) => p.seller_id === req.user.id).map((p) => p.id)
+    );
+    const list = Array.isArray(req.body.profile_featured_ids) ? req.body.profile_featured_ids : [];
+    req.user.profile_featured_ids = Array.from(
+      new Set(list.map((id) => String(id || "").trim()).filter((id) => ownedIds.has(id)))
+    ).slice(0, 3);
+  }
+  if (req.body.profile_sections !== undefined) {
+    const currentSections = normalizeProfileSections(req.user.profile_sections);
+    req.user.profile_sections = normalizeProfileSections({
+      ...currentSections,
+      ...(req.body.profile_sections && typeof req.body.profile_sections === "object"
+        ? req.body.profile_sections
+        : {}),
+    });
+  }
+  if (req.body.profile_links !== undefined) {
+    const currentLinks = normalizeProfileLinks(req.user.profile_links);
+    req.user.profile_links = normalizeProfileLinks({
+      ...currentLinks,
+      ...(req.body.profile_links && typeof req.body.profile_links === "object"
+        ? req.body.profile_links
+        : {}),
+    });
+  }
+
   return res.json(serializeUser(store, req.user, true));
 });
 
@@ -849,6 +1126,7 @@ api.post("/catalog/products/", requireAuth, (req, res) => {
     views_count: 0,
     favorites_count: 0,
     images: (Array.isArray(images) ? images : [])
+      .map((image_url) => sanitizeSafeMediaUrl(image_url))
       .filter(Boolean)
       .slice(0, 3)
       .map((image_url, idx) => ({
@@ -978,12 +1256,16 @@ api.patch("/catalog/products/:id/", requireAuth, (req, res) => {
     product.auto_accept_price = negCfg.auto_accept_price;
   }
   if (Array.isArray(req.body.images)) {
-    product.images = req.body.images.filter(Boolean).slice(0, 3).map((image_url, idx) => ({
-      id: createUuid(),
-      image_url,
-      order: idx,
-      is_primary: idx === 0,
-    }));
+    product.images = req.body.images
+      .map((image_url) => sanitizeSafeMediaUrl(image_url))
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((image_url, idx) => ({
+        id: createUuid(),
+        image_url,
+        order: idx,
+        is_primary: idx === 0,
+      }));
   }
   if (Array.isArray(req.body.variants)) {
     product.variants = req.body.variants.map((v) => ({
@@ -1517,6 +1799,10 @@ api.post("/localization/addresses/", requireAuth, (req, res) => {
       .filter((a) => a.user_id === req.user.id)
       .forEach((a) => { a.is_default = false; });
   }
+  const resolvedPhone = normalizePhoneNumber(phone_number) || normalizePhoneNumber(req.user.phone_number) || "";
+  if (resolvedPhone && !normalizePhoneNumber(req.user.phone_number)) {
+    req.user.phone_number = resolvedPhone;
+  }
   const addr = {
     id: createUuid(),
     user_id: req.user.id,
@@ -1528,7 +1814,7 @@ api.post("/localization/addresses/", requireAuth, (req, res) => {
     administrative_area_name,
     street_address: String(street_address).trim(),
     landmark: String(landmark).trim(),
-    phone_number: String(phone_number).trim(),
+    phone_number: resolvedPhone,
     is_default: Boolean(is_default || !store.privateAddresses.some((a) => a.user_id === req.user.id)),
     created_at: new Date().toISOString(),
   };
@@ -1567,7 +1853,13 @@ api.patch("/localization/addresses/:id/", requireAuth, (req, res) => {
   if (administrative_area_name !== undefined) addr.administrative_area_name = String(administrative_area_name || "").trim();
   if (street_address !== undefined) addr.street_address = String(street_address).trim();
   if (landmark !== undefined) addr.landmark = String(landmark || "").trim();
-  if (phone_number !== undefined) addr.phone_number = String(phone_number || "").trim();
+  if (phone_number !== undefined) {
+    const normalizedAddrPhone = normalizePhoneNumber(phone_number);
+    addr.phone_number = normalizedAddrPhone || (String(phone_number || "").trim() ? addr.phone_number : "");
+    if (normalizedAddrPhone && !normalizePhoneNumber(req.user.phone_number)) {
+      req.user.phone_number = normalizedAddrPhone;
+    }
+  }
   if (is_default !== undefined) addr.is_default = Boolean(is_default);
   return res.json(serializePrivateAddress(addr));
 });
@@ -2990,7 +3282,9 @@ api.post("/moderation/disputes/", requireAuth, (req, res) => {
   const sellerId = item?.seller_id || null;
   order.status = "disputed";
   const now = new Date().toISOString();
-  const evidenceUrls = Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [];
+  const evidenceUrls = (Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [])
+    .map((u) => sanitizeSafeMediaUrl(u))
+    .filter(Boolean);
   const dispute = {
     id: createUuid(),
     order_id: order.id,
@@ -3120,7 +3414,9 @@ api.post("/moderation/disputes/:id/reply/", requireAuth, (req, res) => {
       (d.raised_by_id === req.user.id || d.seller_id === req.user.id || req.user.is_staff)
   );
   if (!dispute) return res.status(404).json({ detail: "Litige introuvable." });
-  const evidenceUrls = Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [];
+  const evidenceUrls = (Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [])
+    .map((u) => sanitizeSafeMediaUrl(u))
+    .filter(Boolean);
   dispute.messages.push({
     id: createUuid(),
     kind: "reply",
@@ -3140,7 +3436,9 @@ api.post("/moderation/disputes/:id/appeal/", requireAuth, (req, res) => {
   if (!dispute) return res.status(404).json({ detail: "Litige introuvable." });
   dispute.status = "under_review";
   dispute.appeal_allowed = false;
-  const evidenceUrls = Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [];
+  const evidenceUrls = (Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [])
+    .map((u) => sanitizeSafeMediaUrl(u))
+    .filter(Boolean);
   dispute.messages.push({
     id: createUuid(),
     kind: "appeal",

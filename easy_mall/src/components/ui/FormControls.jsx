@@ -153,7 +153,11 @@ export function PhoneField({
   placeholder = "8xx xxx xxx",
 }) {
   const selectId = useId();
-  const inferredCountry = PHONE_COUNTRIES.find((country) => String(value || "").replace(/\s+/g, "").startsWith(`+${country.dialCode}`));
+  const findCountryForValue = (val) => {
+    const compact = String(val || "").replace(/\s+/g, "");
+    return PHONE_COUNTRIES.find((country) => compact.startsWith(`+${country.dialCode}`));
+  };
+  const inferredCountry = findCountryForValue(value);
   const [countryCode, setCountryCode] = useState(inferredCountry?.code || defaultCountryCode);
   const countryCodeRef = useRef(countryCode);
   const latestValueRef = useRef(value);
@@ -163,6 +167,11 @@ export function PhoneField({
   useEffect(() => {
     latestValueRef.current = value;
     latestOnChangeRef.current = onChange;
+    const detected = findCountryForValue(value);
+    if (detected && detected.code !== countryCodeRef.current) {
+      countryCodeRef.current = detected.code;
+      setCountryCode(detected.code);
+    }
   }, [value, onChange]);
 
   useEffect(() => {
@@ -191,20 +200,32 @@ export function PhoneField({
   const dialPrefix = `+${activeCountry.dialCode}`;
   const compactValue = String(value || "").replace(/\s+/g, "");
   const localValue = compactValue.startsWith(dialPrefix)
-    ? String(value).trim().slice(dialPrefix.length).trim()
-    : String(value || "");
+    ? compactValue.slice(dialPrefix.length)
+    : String(value || "").replace(/^\+/, "");
 
   function handleCountryChange(nextCode) {
     const nextCountry = PHONE_COUNTRIES.find((country) => country.code === nextCode);
     if (!nextCountry) return;
     countryCodeRef.current = nextCode;
     setCountryCode(nextCode);
-    onChange(`+${nextCountry.dialCode} ${localValue}`.trim());
+    if (localValue.trim()) {
+      onChange(`+${nextCountry.dialCode} ${localValue.trim()}`);
+    }
   }
 
   function handlePhoneChange(nextLocalValue) {
-    const digitsOnly = nextLocalValue.replace(/[^0-9 ()-]/g, "");
-    onChange(`${dialPrefix} ${digitsOnly}`.trim());
+    let cleaned = String(nextLocalValue || "").trim();
+    if (cleaned.startsWith(dialPrefix)) {
+      cleaned = cleaned.slice(dialPrefix.length).trim();
+    } else if (cleaned.startsWith(activeCountry.dialCode) && cleaned.length > activeCountry.dialCode.length + 5) {
+      cleaned = cleaned.slice(activeCountry.dialCode.length).trim();
+    }
+    const digitsOnly = cleaned.replace(/[^0-9 ()-]/g, "").trim();
+    if (!digitsOnly) {
+      onChange("");
+      return;
+    }
+    onChange(`${dialPrefix} ${digitsOnly}`);
   }
 
   return (

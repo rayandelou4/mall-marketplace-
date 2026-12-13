@@ -22,7 +22,7 @@ export type RootStackParamList = {
   Notifications: undefined;
   SellerDashboard: { initialSection?: string } | undefined;
   ListingForm: { productId?: string } | undefined;
-  PublicProfile: { username: string };
+  PublicProfile: { username: string; openCustomizer?: boolean };
   ChatThread: {
     conversationId: string;
     otherUsername: string;

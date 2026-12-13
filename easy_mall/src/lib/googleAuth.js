@@ -6,28 +6,42 @@ let gsiLoadPromise = null;
 
 export async function fetchAuthConfig() {
   if (cachedAuthConfig) return cachedAuthConfig;
+  const fallbackConfig = () => {
+    const envClientId = String(import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim();
+    return {
+      google_enabled: Boolean(envClientId),
+      google_client_id: envClientId,
+      google_ios_client_id: "",
+      google_android_client_id: "",
+      cloudinary_cloud_name: String(import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "f63hzbo5").trim(),
+      cloudinary_upload_preset: String(import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || "easy_mall_unsigned").trim(),
+      email_provider: "demo",
+      real_email_enabled: false,
+    };
+  };
+
   if (!authConfigPromise) {
     authConfigPromise = apiRequest("/accounts/auth-config/")
       .then((data) => {
         const envClientId = String(import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim();
         const clientId = data?.google_client_id || envClientId;
         cachedAuthConfig = {
-          google_enabled: Boolean(clientId),
+          google_enabled: Boolean(data?.google_enabled ?? clientId),
           google_client_id: clientId,
+          google_ios_client_id: data?.google_ios_client_id || "",
+          google_android_client_id: data?.google_android_client_id || "",
+          cloudinary_cloud_name: String(
+            import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || data?.cloudinary_cloud_name || "f63hzbo5"
+          ).trim(),
+          cloudinary_upload_preset: String(
+            import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || data?.cloudinary_upload_preset || "easy_mall_unsigned"
+          ).trim(),
           email_provider: data?.email_provider || "demo",
           real_email_enabled: Boolean(data?.real_email_enabled),
         };
         return cachedAuthConfig;
       })
-      .catch(() => {
-        const envClientId = String(import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim();
-        return {
-          google_enabled: Boolean(envClientId),
-          google_client_id: envClientId,
-          email_provider: "demo",
-          real_email_enabled: false,
-        };
-      })
+      .catch(fallbackConfig)
       .finally(() => {
         authConfigPromise = null;
       });

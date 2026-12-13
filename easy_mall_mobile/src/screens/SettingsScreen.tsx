@@ -20,7 +20,15 @@ import { useAuth } from "../context/AuthContext";
 import { getApiBaseOrigin, setApiBaseOrigin } from "../lib/apiClient";
 import { getCountryAlpha2, WORLD_COUNTRIES } from "../lib/countries";
 import { uploadImageAsset } from "../lib/cloudinary";
+import {
+  SHOP_CATEGORIES,
+  SHOP_PAYMENT_METHODS,
+  SHOP_PREPARATION_TIMES,
+} from "../lib/shopConstants";
+import { useNavigation } from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useTheme } from "../theme/ThemeContext";
+import type { RootStackParamList } from "../navigation/types";
 import type { Country, PrivateAddress } from "../types";
 
 type SettingsSection = "profil" | "boutique" | "adresses" | "securite" | "app";
@@ -28,23 +36,42 @@ type SettingsSection = "profil" | "boutique" | "adresses" | "securite" | "app";
 export function SettingsScreen() {
   const { t, theme, setTheme } = useTheme();
   const { user, isAuthenticated, updateMe, refreshProfile } = useAuth();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [activeSection, setActiveSection] = useState<SettingsSection>(
     isAuthenticated ? "profil" : "app"
   );
 
+  // Personal profile
   const [firstName, setFirstName] = useState(user?.first_name || "");
   const [lastName, setLastName] = useState(user?.last_name || "");
   const [phone, setPhone] = useState(user?.phone_number || "");
   const [city, setCity] = useState(user?.city || "");
   const [bio, setBio] = useState(user?.bio || "");
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // Seller / Boutique
   const [sellerType, setSellerType] = useState<"individual" | "professional">(
     user?.seller_type === "professional" ? "professional" : "individual"
   );
   const [shopName, setShopName] = useState(user?.shop_name || "");
+  const [shopCategory, setShopCategory] = useState(user?.shop_category || "");
+  const [shopAddress, setShopAddress] = useState(user?.shop_address || "");
+  const [shopEmail, setShopEmail] = useState(user?.shop_email || "");
+  const [shopWhatsapp, setShopWhatsapp] = useState(user?.shop_whatsapp || "");
+  const [shopRccm, setShopRccm] = useState(user?.shop_rccm || "");
+  const [profileHours, setProfileHours] = useState(user?.profile_hours || "");
   const [shopDesc, setShopDesc] = useState(user?.shop_description || "");
+  const [prepTime, setPrepTime] = useState(user?.shop_policies?.preparation_time || "");
+  const [returnPolicy, setReturnPolicy] = useState(user?.shop_policies?.return_policy || "");
+  const [warrantyInfo, setWarrantyInfo] = useState(user?.shop_policies?.warranty_info || "");
+  const [languages, setLanguages] = useState(user?.shop_policies?.languages || "");
+  const [paymentMethods, setPaymentMethods] = useState<string[]>(
+    Array.isArray(user?.shop_policies?.payment_methods) ? user.shop_policies.payment_methods : []
+  );
   const [showPhone, setShowPhone] = useState(Boolean(user?.show_phone_on_listings));
-  const [savingProfile, setSavingProfile] = useState(false);
+  const [savingBoutique, setSavingBoutique] = useState(false);
 
+  // Delivery addresses
   const [addresses, setAddresses] = useState<PrivateAddress[]>([]);
   const [countries, setCountries] = useState<Country[]>([]);
   const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
@@ -56,12 +83,39 @@ export function SettingsScreen() {
   const [addrPhone, setAddrPhone] = useState("");
   const [savingAddress, setSavingAddress] = useState(false);
 
+  // Security & App
   const [oldPwd, setOldPwd] = useState("");
   const [newPwd, setNewPwd] = useState("");
   const [savingPwd, setSavingPwd] = useState(false);
 
   const [apiUrl, setApiUrl] = useState(getApiBaseOrigin());
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    setFirstName(user.first_name || "");
+    setLastName(user.last_name || "");
+    setPhone(user.phone_number || "");
+    setCity(user.city || "");
+    setBio(user.bio || "");
+    setSellerType(user.seller_type === "professional" ? "professional" : "individual");
+    setShopName(user.shop_name || "");
+    setShopCategory(user.shop_category || "");
+    setShopAddress(user.shop_address || "");
+    setShopEmail(user.shop_email || "");
+    setShopWhatsapp(user.shop_whatsapp || "");
+    setShopRccm(user.shop_rccm || "");
+    setProfileHours(user.profile_hours || "");
+    setShopDesc(user.shop_description || "");
+    setPrepTime(user.shop_policies?.preparation_time || "");
+    setReturnPolicy(user.shop_policies?.return_policy || "");
+    setWarrantyInfo(user.shop_policies?.warranty_info || "");
+    setLanguages(user.shop_policies?.languages || "");
+    setPaymentMethods(
+      Array.isArray(user.shop_policies?.payment_methods) ? user.shop_policies.payment_methods : []
+    );
+    setShowPhone(Boolean(user.show_phone_on_listings));
+  }, [user]);
 
   useEffect(() => {
     fetchCountries().then(setCountries).catch(() => {});
@@ -73,6 +127,12 @@ export function SettingsScreen() {
       .then((list) => setAddresses(Array.isArray(list) ? list : []))
       .catch(() => {});
   }, [isAuthenticated]);
+
+  function togglePaymentMethod(method: string) {
+    setPaymentMethods((prev) =>
+      prev.includes(method) ? prev.filter((item) => item !== method) : [...prev, method]
+    );
+  }
 
   function startEditAddress(addr: PrivateAddress) {
     const rawCode = addr.country?.code || "";
@@ -90,7 +150,7 @@ export function SettingsScreen() {
     setEditingAddressId(null);
     setAddrLabel("Domicile");
     setAddrCountryCode("CD");
-    setAddrAreaName("Kinshasa");
+    setAddrAreaName(user?.city || "Kinshasa");
     setAddrStreet("");
     setAddrLandmark("");
     setAddrPhone("");
@@ -113,7 +173,7 @@ export function SettingsScreen() {
       administrative_area_name: addrAreaName.trim(),
       street_address: addrStreet.trim(),
       landmark: addrLandmark.trim(),
-      phone_number: addrPhone.trim(),
+      phone_number: addrPhone.trim() || user?.phone_number || "",
       is_default: true,
     };
     try {
@@ -146,26 +206,75 @@ export function SettingsScreen() {
 
   async function handleSaveProfile() {
     if (!isAuthenticated) return;
+    const trimmedPhone = phone.trim();
+    if (trimmedPhone && trimmedPhone.replace(/\D/g, "").length < 6) {
+      setError("Veuillez saisir un numéro de téléphone valide.");
+      return;
+    }
     setSavingProfile(true);
     setError(null);
     try {
       await updateMe({
         first_name: firstName.trim(),
         last_name: lastName.trim(),
-        phone_number: phone.trim(),
+        phone_number: trimmedPhone,
         city: city.trim(),
         bio: bio.trim(),
-        seller_type: sellerType,
-        shop_name: shopName.trim(),
-        shop_description: shopDesc.trim(),
-        show_phone_on_listings: showPhone,
         theme_preference: theme,
       });
-      Alert.alert("Enregistré", "Votre profil a été mis à jour.");
+      Alert.alert("Enregistré", "Votre profil personnel a été mis à jour.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Mise à jour impossible.");
     } finally {
       setSavingProfile(false);
+    }
+  }
+
+  async function handleSaveBoutique() {
+    if (!isAuthenticated) return;
+    if (sellerType === "professional" && !shopName.trim()) {
+      setError("Veuillez indiquer le nom commercial de votre boutique.");
+      return;
+    }
+    setSavingBoutique(true);
+    setError(null);
+    try {
+      const payload =
+        sellerType === "professional"
+          ? {
+              seller_type: "professional" as const,
+              show_phone_on_listings: showPhone,
+              shop_name: shopName.trim(),
+              shop_category: shopCategory,
+              shop_address: shopAddress.trim(),
+              shop_email: shopEmail.trim(),
+              shop_whatsapp: shopWhatsapp.trim(),
+              shop_rccm: shopRccm.trim(),
+              profile_hours: profileHours.trim(),
+              shop_description: shopDesc.trim(),
+              shop_policies: {
+                preparation_time: prepTime,
+                return_policy: returnPolicy.trim(),
+                warranty_info: warrantyInfo.trim(),
+                languages: languages.trim(),
+                payment_methods: paymentMethods,
+              },
+            }
+          : {
+              seller_type: "individual" as const,
+              show_phone_on_listings: showPhone,
+            };
+      await updateMe(payload);
+      Alert.alert(
+        "Enregistré",
+        sellerType === "professional"
+          ? "Votre boutique professionnelle a été mise à jour."
+          : "Vos préférences vendeur particulier ont été enregistrées."
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Mise à jour impossible.");
+    } finally {
+      setSavingBoutique(false);
     }
   }
 
@@ -224,7 +333,10 @@ export function SettingsScreen() {
       <View style={{ marginBottom: 14 }}>
         <ChipSelector<SettingsSection>
           value={activeSection}
-          onChange={setActiveSection}
+          onChange={(v) => {
+            setError(null);
+            setActiveSection(v);
+          }}
           options={
             isAuthenticated
               ? [
@@ -254,7 +366,14 @@ export function SettingsScreen() {
 
           <InputField label="Prénom" value={firstName} onChangeText={setFirstName} />
           <InputField label="Nom" value={lastName} onChangeText={setLastName} />
-          <InputField label="Téléphone" value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
+          <InputField
+            label="Téléphone principal"
+            value={phone}
+            onChangeText={setPhone}
+            keyboardType="phone-pad"
+            placeholder="+243..."
+            helperText="Enregistré sur votre compte pour vos commandes et annonces."
+          />
           <InputField label="Ville" value={city} onChangeText={setCity} />
           <InputField label="Bio" value={bio} onChangeText={setBio} multiline />
 
@@ -268,58 +387,267 @@ export function SettingsScreen() {
         </View>
       ) : null}
 
-      {/* Boutique Section */}
+      {/* Boutique vs Particulier Section */}
       {isAuthenticated && activeSection === "boutique" ? (
         <View style={[styles.card, { backgroundColor: t.cardBg, borderColor: t.border }]}>
-          <Text style={[styles.title, { color: t.textPrimary }]}>Boutique & Vendeur</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
-            <PrimaryButton
-              title="Logo boutique"
-              variant="outline"
-              small
-              onPress={() => handleUploadField("shop_logo_url")}
-            />
-            <PrimaryButton
-              title="Bannière"
-              variant="outline"
-              small
-              onPress={() => handleUploadField("shop_cover_url")}
-            />
+          <Text style={[styles.title, { color: t.textPrimary }]}>Mode vendeur & Boutique</Text>
+          <View style={{ flexDirection: "row", gap: 10, marginBottom: 14 }}>
+            {[
+              {
+                value: "individual" as const,
+                title: "Vendeur particulier",
+                desc: "Ventes occasionnelles avec profil simple",
+              },
+              {
+                value: "professional" as const,
+                title: "Boutique pro",
+                desc: "Vitrine complète, contact dédié & garanties",
+              },
+            ].map((opt) => {
+              const active = sellerType === opt.value;
+              return (
+                <TouchableOpacity
+                  key={opt.value}
+                  onPress={() => setSellerType(opt.value)}
+                  style={[
+                    styles.modeCard,
+                    {
+                      borderColor: active ? t.accent : t.border,
+                      backgroundColor: active ? t.accentSoft : t.pageBg,
+                    },
+                  ]}
+                >
+                  <Text style={{ fontSize: 13.5, fontWeight: "800", color: t.textPrimary }}>
+                    {opt.title}
+                  </Text>
+                  <Text style={{ fontSize: 11.5, color: t.textMuted, marginTop: 3 }}>
+                    {opt.desc}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
           </View>
 
-          <Text style={{ fontSize: 13, fontWeight: "600", color: t.textPrimary, marginBottom: 6 }}>
-            Statut vendeur
-          </Text>
-          <ChipSelector
-            value={sellerType}
-            onChange={setSellerType}
-            options={[
-              { value: "individual", label: "Particulier" },
-              { value: "professional", label: "Professionnel" },
-            ]}
-          />
+          {sellerType === "individual" ? (
+            <>
+              <View style={[styles.infoPanel, { borderColor: t.border, backgroundColor: t.pageBg }]}>
+                <Text style={{ color: t.textPrimary, fontSize: 13.5, fontWeight: "700" }}>
+                  Mode Particulier activé
+                </Text>
+                <Text style={{ color: t.textMuted, fontSize: 12.5, marginTop: 4, lineHeight: 18 }}>
+                  Votre page publique reste légère : prénom, ville, bio, avis et annonces. Passez en
+                  Boutique pro si vous souhaitez un logo, une spécialité, des horaires, une adresse
+                  physique et vos conditions commerciales.
+                </Text>
+              </View>
 
-          <View style={{ marginTop: 12 }}>
-            <InputField label="Nom de la boutique" value={shopName} onChangeText={setShopName} />
-            <InputField label="Description boutique" value={shopDesc} onChangeText={setShopDesc} multiline />
-          </View>
+              <View style={styles.switchRow}>
+                <Text style={{ color: t.textPrimary, fontSize: 13, fontWeight: "600", flex: 1 }}>
+                  Afficher mon téléphone sur mes annonces (WhatsApp)
+                </Text>
+                <Switch
+                  value={showPhone}
+                  onValueChange={setShowPhone}
+                  trackColor={{ true: t.accent, false: t.borderStrong }}
+                />
+              </View>
+            </>
+          ) : (
+            <>
+              <Text style={[styles.subGroupTitle, { color: t.textMuted }]}>
+                1. IDENTITÉ & IMAGE DE MARQUE
+              </Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                <PrimaryButton
+                  title="Logo boutique"
+                  variant="outline"
+                  small
+                  onPress={() => handleUploadField("shop_logo_url")}
+                />
+                <PrimaryButton
+                  title="Bannière"
+                  variant="outline"
+                  small
+                  onPress={() => handleUploadField("shop_cover_url")}
+                />
+                {user?.username ? (
+                  <PrimaryButton
+                    title="Personnaliser ma vitrine"
+                    icon="color-palette-outline"
+                    variant="outline"
+                    small
+                    onPress={() =>
+                      navigation.navigate("PublicProfile", {
+                        username: user.username,
+                        openCustomizer: true,
+                      })
+                    }
+                  />
+                ) : null}
+              </View>
 
-          <View style={styles.switchRow}>
-            <Text style={{ color: t.textPrimary, fontSize: 13, fontWeight: "600", flex: 1 }}>
-              Afficher mon téléphone sur mes annonces (WhatsApp)
-            </Text>
-            <Switch
-              value={showPhone}
-              onValueChange={setShowPhone}
-              trackColor={{ true: t.accent, false: t.borderStrong }}
-            />
-          </View>
+              <InputField
+                label="Nom commercial de la boutique"
+                value={shopName}
+                onChangeText={setShopName}
+                placeholder="Ex. Maison Kinshasa Mode"
+                required
+              />
+              <Text style={{ fontSize: 13, fontWeight: "600", color: t.textPrimary, marginBottom: 6 }}>
+                Catégorie principale
+              </Text>
+              <View style={{ marginBottom: 12 }}>
+                <ChipSelector
+                  value={shopCategory}
+                  onChange={setShopCategory}
+                  options={SHOP_CATEGORIES.map((c) => ({ value: c, label: c }))}
+                />
+              </View>
+              <InputField
+                label="Présentation de la boutique"
+                value={shopDesc}
+                onChangeText={setShopDesc}
+                multiline
+                placeholder="Votre histoire, vos spécialités, votre engagement qualité..."
+              />
 
-          <View style={{ marginTop: 12 }}>
+              <Text style={[styles.subGroupTitle, { color: t.textMuted, marginTop: 8 }]}>
+                2. POINT DE VENTE & CONTACT PRO
+              </Text>
+              <InputField
+                label="Adresse physique / Point de retrait"
+                value={shopAddress}
+                onChangeText={setShopAddress}
+                placeholder="Ex. 12 Av. du Commerce, Gombe"
+              />
+              <InputField
+                label="Horaires d'ouverture"
+                value={profileHours}
+                onChangeText={setProfileHours}
+                placeholder="Ex. Lun–Sam · 8h30–18h30"
+              />
+              <InputField
+                label="E-mail professionnel"
+                value={shopEmail}
+                onChangeText={setShopEmail}
+                autoCapitalize="none"
+                keyboardType="email-address"
+                placeholder="contact@maboutique.cd"
+              />
+              <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <InputField
+                    label="WhatsApp boutique"
+                    value={shopWhatsapp}
+                    onChangeText={setShopWhatsapp}
+                    keyboardType="phone-pad"
+                    placeholder={user?.phone_number || "+243..."}
+                  />
+                </View>
+                {user?.phone_number ? (
+                  <View style={{ marginBottom: 12 }}>
+                    <PrimaryButton
+                      title="Mon n°"
+                      variant="outline"
+                      small
+                      onPress={() => setShopWhatsapp(user.phone_number || "")}
+                    />
+                  </View>
+                ) : null}
+              </View>
+              <InputField
+                label="N° RCCM / Identification nationale (facultatif)"
+                value={shopRccm}
+                onChangeText={setShopRccm}
+                placeholder="CD/KIN/RCCM/..."
+              />
+
+              <View style={styles.switchRow}>
+                <Text style={{ color: t.textPrimary, fontSize: 13, fontWeight: "600", flex: 1 }}>
+                  Afficher le contact WhatsApp sur la vitrine et mes annonces
+                </Text>
+                <Switch
+                  value={showPhone}
+                  onValueChange={setShowPhone}
+                  trackColor={{ true: t.accent, false: t.borderStrong }}
+                />
+              </View>
+
+              <Text style={[styles.subGroupTitle, { color: t.textMuted, marginTop: 10 }]}>
+                3. ENGAGEMENTS & CONDITIONS COMMERCIALES
+              </Text>
+              <Text style={{ fontSize: 13, fontWeight: "600", color: t.textPrimary, marginBottom: 6 }}>
+                Délai de préparation
+              </Text>
+              <View style={{ marginBottom: 12 }}>
+                <ChipSelector
+                  value={prepTime}
+                  onChange={setPrepTime}
+                  options={SHOP_PREPARATION_TIMES.map((p) => ({ value: p, label: p }))}
+                />
+              </View>
+              <InputField
+                label="Politique de retour et échange"
+                value={returnPolicy}
+                onChangeText={setReturnPolicy}
+                placeholder="Ex. Échange possible sous 7 jours dans l'emballage d'origine"
+              />
+              <InputField
+                label="Garantie & SAV"
+                value={warrantyInfo}
+                onChangeText={setWarrantyInfo}
+                placeholder="Ex. Garantie 6 mois, service après-vente sur place"
+              />
+              <InputField
+                label="Langues d'accueil"
+                value={languages}
+                onChangeText={setLanguages}
+                placeholder="Ex. Français, Lingala, Anglais"
+              />
+              <Text style={{ fontSize: 13, fontWeight: "600", color: t.textPrimary, marginBottom: 8 }}>
+                Moyens de paiement acceptés
+              </Text>
+              <View style={styles.paymentWrap}>
+                {SHOP_PAYMENT_METHODS.map((method) => {
+                  const picked = paymentMethods.includes(method);
+                  return (
+                    <TouchableOpacity
+                      key={method}
+                      onPress={() => togglePaymentMethod(method)}
+                      style={[
+                        styles.paymentChip,
+                        {
+                          borderColor: picked ? t.accent : t.border,
+                          backgroundColor: picked ? t.accent : t.cardAltBg,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: "700",
+                          color: picked ? "#FFFFFF" : t.textPrimary,
+                        }}
+                      >
+                        {picked ? "✓ " : ""}
+                        {method}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </>
+          )}
+
+          <View style={{ marginTop: 14 }}>
             <PrimaryButton
-              title="Enregistrer la boutique"
-              loading={savingProfile}
-              onPress={handleSaveProfile}
+              title={
+                sellerType === "professional"
+                  ? "Enregistrer la boutique"
+                  : "Enregistrer le mode vendeur"
+              }
+              loading={savingBoutique}
+              onPress={handleSaveBoutique}
             />
           </View>
         </View>
@@ -342,7 +670,9 @@ export function SettingsScreen() {
                   {addr.street_address}
                 </Text>
                 <Text style={{ fontSize: 11, color: t.textMuted, marginTop: 2 }}>
-                  {[addr.administrative_area_name, addr.country?.name].filter(Boolean).join(" · ")}
+                  {[addr.administrative_area_name, addr.country?.name, addr.phone_number]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </Text>
               </View>
               <View style={{ flexDirection: "row", gap: 8 }}>
@@ -375,7 +705,18 @@ export function SettingsScreen() {
             <InputField label="Province / Ville" value={addrAreaName} onChangeText={setAddrAreaName} />
             <InputField label="Adresse détaillée" value={addrStreet} onChangeText={setAddrStreet} placeholder="Commune, avenue, numéro..." required />
             <InputField label="Repère (facultatif)" value={addrLandmark} onChangeText={setAddrLandmark} placeholder="Près du rond-point..." />
-            <InputField label="Téléphone de livraison" value={addrPhone} onChangeText={setAddrPhone} keyboardType="phone-pad" />
+            <InputField
+              label="Téléphone de livraison"
+              value={addrPhone}
+              onChangeText={setAddrPhone}
+              keyboardType="phone-pad"
+              placeholder={user?.phone_number || "+243..."}
+              helperText={
+                user?.phone_number && !addrPhone.trim()
+                  ? `Vide = votre numéro principal (${user.phone_number}) sera utilisé.`
+                  : undefined
+              }
+            />
           </View>
           <PrimaryButton
             title={editingAddressId ? "Mettre à jour l'adresse" : "Enregistrer mon adresse"}
@@ -471,6 +812,36 @@ export function SettingsScreen() {
 const styles = StyleSheet.create({
   card: { padding: 15, borderRadius: 16, borderWidth: 1, marginBottom: 14 },
   title: { fontSize: 16, fontWeight: "800", marginBottom: 10 },
+  subGroupTitle: {
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 0.7,
+    marginBottom: 10,
+  },
+  modeCard: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+  },
+  infoPanel: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 8,
+  },
+  paymentWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 8,
+  },
+  paymentChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
   addressRow: {
     flexDirection: "row",
     alignItems: "center",

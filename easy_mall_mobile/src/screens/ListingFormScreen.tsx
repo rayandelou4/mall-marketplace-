@@ -28,7 +28,7 @@ import {
   SectionHeader,
 } from "../components/FormControls";
 import { useAuth } from "../context/AuthContext";
-import { uploadImageAsset } from "../lib/cloudinary";
+import { optimizedImageUrl, uploadImageAsset } from "../lib/cloudinary";
 import { useTheme } from "../theme/ThemeContext";
 import type { RootStackParamList } from "../navigation/types";
 import type { Category } from "../types";
@@ -67,6 +67,7 @@ export function ListingFormScreen() {
   const [status, setStatus] = useState<"published" | "draft">("published");
   const [images, setImages] = useState<string[]>([]);
   const [localAssets, setLocalAssets] = useState<Array<{ uri: string; fileName?: string | null; mimeType?: string | null }>>([]);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [variants, setVariants] = useState<Array<{ id?: string; label: string; stock_quantity: string }>>([]);
 
   const [aiNotes, setAiNotes] = useState("");
@@ -154,12 +155,18 @@ export function ListingFormScreen() {
     });
     if (res.canceled || !res.assets[0]) return;
     const asset = res.assets[0];
-    setLocalAssets((prev) => [...prev, { uri: asset.uri, fileName: asset.fileName, mimeType: asset.mimeType }].slice(0, 3));
+    setUploadingImage(true);
+    setError(null);
+    setLocalAssets((prev) =>
+      [...prev, { uri: asset.uri, fileName: asset.fileName, mimeType: asset.mimeType }].slice(0, 3)
+    );
     try {
       const url = await uploadImageAsset(asset);
       setImages((prev) => [...prev, url].slice(0, 3));
-    } catch {
-      // Keep local asset available for AI suggestions even if external image upload isn't set up.
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Le téléchargement de la photo a échoué.");
+    } finally {
+      setUploadingImage(false);
     }
   }
 
@@ -521,7 +528,7 @@ export function ListingFormScreen() {
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
           {displayPreviews.map((uri, idx) => (
             <View key={`${uri}-${idx}`} style={{ position: "relative" }}>
-              <Image source={{ uri }} style={styles.photoThumb} />
+              <Image source={{ uri: optimizedImageUrl(uri, 320) || uri }} style={styles.photoThumb} />
               <TouchableOpacity
                 onPress={() => {
                   setImages((prev) => prev.filter((_, i) => i !== idx));
@@ -536,11 +543,15 @@ export function ListingFormScreen() {
           {displayPreviews.length < 3 ? (
             <TouchableOpacity
               onPress={handleAddImage}
-              style={[styles.addPhotoBox, { borderColor: t.borderStrong, backgroundColor: t.cardAltBg }]}
+              disabled={uploadingImage}
+              style={[
+                styles.addPhotoBox,
+                { borderColor: t.borderStrong, backgroundColor: t.cardAltBg, opacity: uploadingImage ? 0.6 : 1 },
+              ]}
             >
               <Ionicons name="camera-outline" size={24} color={t.accent} />
               <Text style={{ fontSize: 11, color: t.accent, fontWeight: "700", marginTop: 4 }}>
-                Ajouter
+                {uploadingImage ? "Envoi…" : "Ajouter"}
               </Text>
             </TouchableOpacity>
           ) : null}
@@ -608,8 +619,15 @@ export function ListingFormScreen() {
 
         <View style={{ marginTop: 16 }}>
           <PrimaryButton
-            title={isEditing ? "Mettre à jour l'annonce" : "Publier l'annonce"}
-            loading={saving}
+            title={
+              uploadingImage
+                ? "Envoi de la photo…"
+                : isEditing
+                ? "Mettre à jour l'annonce"
+                : "Publier l'annonce"
+            }
+            loading={saving || uploadingImage}
+            disabled={uploadingImage}
             onPress={handleSave}
           />
         </View>
