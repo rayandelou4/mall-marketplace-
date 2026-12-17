@@ -1,5 +1,7 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useMemo } from "react";
 import { ActivityIndicator, Platform, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import Constants from "expo-constants";
+import * as AuthSession from "expo-auth-session";
 import * as WebBrowser from "expo-web-browser";
 import * as Google from "expo-auth-session/providers/google";
 import { useTheme } from "../theme/ThemeContext";
@@ -18,6 +20,15 @@ interface GoogleSignInButtonProps {
   loading?: boolean;
   onCredential: (payload: GoogleAuthCredentials) => void;
   onError: (message: string) => void;
+}
+
+function getReversedIosScheme(iosClientId?: string): string | undefined {
+  if (!iosClientId) return undefined;
+  const trimmed = iosClientId.trim();
+  const suffix = ".apps.googleusercontent.com";
+  if (!trimmed.endsWith(suffix)) return undefined;
+  const prefix = trimmed.slice(0, -suffix.length);
+  return prefix ? `com.googleusercontent.apps.${prefix}` : undefined;
 }
 
 function GoogleButtonChrome({
@@ -101,10 +112,28 @@ function NativeGoogleButton({
   onCredential,
   onError,
 }: GoogleSignInButtonProps) {
+  const redirectUri = useMemo(() => {
+    if (Platform.OS === "ios") {
+      const reversed = getReversedIosScheme(iosClientId);
+      if (reversed) {
+        return AuthSession.makeRedirectUri({
+          native: `${reversed}:/oauthredirect`,
+        });
+      }
+    }
+    if (Platform.OS === "android") {
+      return AuthSession.makeRedirectUri({
+        native: "cd.mall.mobile:/oauthredirect",
+      });
+    }
+    return undefined;
+  }, [iosClientId]);
+
   const [request, response, promptAsync] = Google.useAuthRequest({
     webClientId: webClientId || undefined,
     iosClientId: iosClientId || undefined,
     androidClientId: androidClientId || undefined,
+    redirectUri,
   });
 
   useEffect(() => {
@@ -158,10 +187,44 @@ function IdTokenGoogleButton({
 
 export function GoogleSignInButton(props: GoogleSignInButtonProps) {
   const { t } = useTheme();
+  const isExpoGo =
+    Platform.OS !== "web" && Constants.appOwnership === "expo";
+
   const hasNativePlatformId =
     (Platform.OS === "ios" && Boolean(props.iosClientId)) ||
     (Platform.OS === "android" && Boolean(props.androidClientId));
   const hasAnyId = hasNativePlatformId || Boolean(props.webClientId);
+
+  if (isExpoGo) {
+    return (
+      <View style={styles.wrapper}>
+        <View style={styles.dividerRow}>
+          <View style={[styles.dividerLine, { backgroundColor: t.border }]} />
+          <Text style={[styles.dividerText, { color: t.textMuted }]}>ou</Text>
+          <View style={[styles.dividerLine, { backgroundColor: t.border }]} />
+        </View>
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() =>
+            props.onError(
+              "La connexion Google sur Android/iOS nécessite un Development Build Expo (eas build --profile development) avec l'identifiant cd.mall.mobile."
+            )
+          }
+          style={[
+            styles.button,
+            { borderColor: t.border, backgroundColor: t.cardAltBg, opacity: 0.75 },
+          ]}
+        >
+          <View style={styles.googleBadge}>
+            <Text style={styles.googleBadgeText}>G</Text>
+          </View>
+          <Text style={[styles.buttonLabel, { color: t.textSecondary }]}>
+            Continuer avec Google
+          </Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   if (!hasAnyId) {
     return (
@@ -194,11 +257,13 @@ export function GoogleSignInButton(props: GoogleSignInButtonProps) {
     );
   }
 
+  const configKey = `${props.webClientId || ""}|${props.iosClientId || ""}|${props.androidClientId || ""}`;
+
   if (hasNativePlatformId) {
-    return <NativeGoogleButton {...props} />;
+    return <NativeGoogleButton key={`native:${configKey}`} {...props} />;
   }
 
-  return <IdTokenGoogleButton {...props} />;
+  return <IdTokenGoogleButton key={`id:${configKey}`} {...props} />;
 }
 
 const styles = StyleSheet.create({

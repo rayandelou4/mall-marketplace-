@@ -24,6 +24,7 @@ import { NotificationsScreen } from "../screens/NotificationsScreen";
 import { OrdersScreen } from "../screens/OrdersScreen";
 import { ProductDetailScreen } from "../screens/ProductDetailScreen";
 import { PublicProfileScreen } from "../screens/PublicProfileScreen";
+import { SellerCatalogScreen } from "../screens/SellerCatalogScreen";
 import { SellerDashboardScreen } from "../screens/SellerDashboardScreen";
 import { SettingsScreen } from "../screens/SettingsScreen";
 import { SignupAddressScreen } from "../screens/SignupAddressScreen";
@@ -132,6 +133,7 @@ export function AppNavigator() {
         <Stack.Screen name="SellerDashboard" component={SellerDashboardScreen} options={{ title: "Espace vendeur" }} />
         <Stack.Screen name="ListingForm" component={ListingFormScreen} options={{ title: "Annonce" }} />
         <Stack.Screen name="PublicProfile" component={PublicProfileScreen} options={{ title: "Boutique vendeur" }} />
+        <Stack.Screen name="SellerCatalog" component={SellerCatalogScreen} options={{ title: "Catalogue vendeur" }} />
         <Stack.Screen name="ChatThread" component={ChatThreadScreen} options={{ title: "Conversation" }} />
         <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: "Paramètres" }} />
         <Stack.Screen name="BuyerAssistant" component={BuyerAssistantScreen} options={{ title: "Assistant d'achat" }} />

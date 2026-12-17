@@ -134,6 +134,7 @@ export function PublicProfileScreen() {
 
   const [profile, setProfile] = useState<User | null>(null);
   const [listings, setListings] = useState<Product[]>([]);
+  const [totalListingsCount, setTotalListingsCount] = useState(0);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [followId, setFollowId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -155,12 +156,14 @@ export function PublicProfileScreen() {
     try {
       const [prof, prods, revs] = await Promise.all([
         fetchPublicProfileApi(username),
-        fetchProducts({ seller: username, page_size: 40 }),
+        fetchProducts({ seller: username, page_size: 24 }),
         fetchReviews(username).catch(() => []),
       ]);
       setProfile(prof);
       setDraft(buildDraft(prof));
-      setListings(prods.results || []);
+      const results = prods.results || [];
+      setListings(results);
+      setTotalListingsCount(typeof prods.count === "number" ? prods.count : results.length);
       setReviews(revs);
       if (isAuthenticated && user?.id !== prof.id) {
         const favSellers = await fetchSellerFavorites().catch(() => []);
@@ -386,7 +389,7 @@ export function PublicProfileScreen() {
   }
 
   const tabs: Array<{ id: "catalogue" | "avis" | "apropos"; label: string }> = [
-    { id: "catalogue", label: `Catalogue (${listings.length})` },
+    { id: "catalogue", label: `Catalogue (${totalListingsCount || listings.length})` },
     ...(sections.show_reviews !== false || isMe
       ? [{ id: "avis" as const, label: `Avis (${reviews.length})` }]
       : []),
@@ -645,7 +648,9 @@ export function PublicProfileScreen() {
               </View>
               <View style={[styles.statDivider, { backgroundColor: t.border }]} />
               <View style={styles.statCell}>
-                <Text style={[styles.statVal, { color: t.textPrimary }]}>{listings.length}</Text>
+                <Text style={[styles.statVal, { color: t.textPrimary }]}>
+                  {totalListingsCount || listings.length}
+                </Text>
                 <Text style={[styles.statLabel, { color: t.textMuted }]}>Annonces</Text>
               </View>
             </View>
@@ -679,137 +684,206 @@ export function PublicProfileScreen() {
           </View>
 
           {/* TAB 1: Catalogue */}
-          {activeTab === "catalogue" ? (
-            <View style={{ marginTop: 14 }}>
-              {featuredProducts.length > 0 ? (
-                <View style={{ marginBottom: 16 }}>
-                  <Text style={[styles.secTitle, { color: t.textPrimary }]}>
-                    Sélection mise en avant
-                  </Text>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={{ gap: 10, paddingVertical: 4 }}
-                  >
-                    {featuredProducts.map((p) => (
-                      <ProductCard
-                        key={p.id}
-                        product={p}
-                        width={175}
-                        showSeller={false}
-                        onPress={() => navigation.navigate("ProductDetail", { productId: p.id })}
-                      />
-                    ))}
-                  </ScrollView>
-                </View>
-              ) : null}
+          {activeTab === "catalogue" ? (() => {
+            const PREVIEW_LIMIT = 6;
+            const catalogTotal = totalListingsCount || listings.length;
+            const previewListings = visibleListings.slice(0, PREVIEW_LIMIT);
+            const hasMoreThanPreview =
+              visibleListings.length > PREVIEW_LIMIT || catalogTotal > PREVIEW_LIMIT;
 
-              {listings.length > 0 ? (
-                <View style={{ gap: 10, marginBottom: 12 }}>
-                  <View
-                    style={[
-                      styles.searchBox,
-                      { backgroundColor: t.inputBg, borderColor: t.border },
-                    ]}
-                  >
-                    <Ionicons name="search" size={16} color={t.textMuted} />
-                    <TextInput
-                      value={searchQuery}
-                      onChangeText={setSearchQuery}
-                      placeholder={`Rechercher chez ${displayName}...`}
-                      placeholderTextColor={t.textMuted}
-                      style={{ flex: 1, color: t.textPrimary, fontSize: 13.5, paddingVertical: 8 }}
-                    />
+            return (
+              <View style={{ marginTop: 14 }}>
+                {featuredProducts.length > 0 ? (
+                  <View style={{ marginBottom: 16 }}>
+                    <Text style={[styles.secTitle, { color: t.textPrimary }]}>
+                      Sélection mise en avant
+                    </Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={{ gap: 10, paddingVertical: 4 }}
+                    >
+                      {featuredProducts.map((p) => (
+                        <ProductCard
+                          key={p.id}
+                          product={p}
+                          width={175}
+                          showSeller={false}
+                          onPress={() => navigation.navigate("ProductDetail", { productId: p.id })}
+                        />
+                      ))}
+                    </ScrollView>
                   </View>
+                ) : null}
 
-                  {hasBothTypes ? (
-                    <ChipSelector
-                      value={typeFilter}
-                      onChange={setTypeFilter}
-                      options={[
-                        { value: "all", label: "Tout" },
-                        { value: "product", label: "Produits" },
-                        { value: "service", label: "Services" },
+                {listings.length > 0 ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+                    <Text style={{ color: t.textPrimary, fontSize: 15, fontWeight: "800" }}>
+                      Produits & services
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() =>
+                        navigation.navigate("SellerCatalog", { username: viewProfile.username })
+                      }
+                      style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingVertical: 4 }}
+                    >
+                      <Text style={{ color: accent.color, fontSize: 12.5, fontWeight: "700" }}>
+                        Tout voir
+                      </Text>
+                      <Ionicons name="arrow-forward" size={14} color={accent.color} />
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+
+                {listings.length > 0 ? (
+                  <View style={{ gap: 10, marginBottom: 12 }}>
+                    <View
+                      style={[
+                        styles.searchBox,
+                        { backgroundColor: t.inputBg, borderColor: t.border },
                       ]}
-                    />
-                  ) : null}
-                </View>
-              ) : null}
+                    >
+                      <Ionicons name="search" size={16} color={t.textMuted} />
+                      <TextInput
+                        value={searchQuery}
+                        onChangeText={setSearchQuery}
+                        placeholder={`Rechercher chez ${displayName}...`}
+                        placeholderTextColor={t.textMuted}
+                        style={{ flex: 1, color: t.textPrimary, fontSize: 13.5, paddingVertical: 8 }}
+                      />
+                    </View>
 
-              {visibleListings.length === 0 ? (
-                <View style={[styles.emptyBox, { borderColor: t.border, backgroundColor: t.cardBg }]}>
-                  <Text style={{ color: t.textMuted, fontSize: 13.5, textAlign: "center" }}>
-                    {listings.length === 0
-                      ? "Aucune annonce publiée pour le moment."
-                      : "Aucune annonce ne correspond à votre recherche."}
-                  </Text>
-                </View>
-              ) : layoutMode === "editorial" ? (
-                <View style={{ gap: 12 }}>
-                  {visibleListings.map((p) => {
-                    const img = optimizedImageUrl(p.primary_image, 640);
-                    return (
-                      <TouchableOpacity
-                        key={p.id}
-                        activeOpacity={0.85}
-                        onPress={() => navigation.navigate("ProductDetail", { productId: p.id })}
-                        style={[
-                          styles.editorialCard,
-                          { backgroundColor: t.cardBg, borderColor: t.border },
+                    {hasBothTypes ? (
+                      <ChipSelector
+                        value={typeFilter}
+                        onChange={setTypeFilter}
+                        options={[
+                          { value: "all", label: "Tout" },
+                          { value: "product", label: "Produits" },
+                          { value: "service", label: "Services" },
                         ]}
-                      >
-                        {img ? (
-                          <Image source={{ uri: img }} style={styles.editorialImg} resizeMode="cover" />
-                        ) : (
-                          <View
-                            style={[
-                              styles.editorialImg,
-                              { backgroundColor: t.cardAltBg, alignItems: "center", justifyContent: "center" },
-                            ]}
-                          >
-                            <Ionicons name="image-outline" size={28} color={t.textMuted} />
-                          </View>
-                        )}
-                        <View style={{ padding: 12 }}>
-                          <Text style={{ color: t.textMuted, fontSize: 11.5 }}>
-                            {p.category_name || "Annonce"} · {p.city || "RDC"}
-                          </Text>
-                          <Text
-                            style={{ color: t.textPrimary, fontSize: 15.5, fontWeight: "800", marginTop: 3 }}
-                            numberOfLines={2}
-                          >
-                            {p.title}
-                          </Text>
-                          {p.description ? (
-                            <Text
-                              style={{ color: t.textSecondary, fontSize: 12.5, marginTop: 4 }}
-                              numberOfLines={2}
+                      />
+                    ) : null}
+                  </View>
+                ) : null}
+
+                {visibleListings.length === 0 ? (
+                  <View style={[styles.emptyBox, { borderColor: t.border, backgroundColor: t.cardBg }]}>
+                    <Text style={{ color: t.textMuted, fontSize: 13.5, textAlign: "center" }}>
+                      {listings.length === 0
+                        ? "Aucune annonce publiée pour le moment."
+                        : "Aucune annonce ne correspond à votre recherche."}
+                    </Text>
+                  </View>
+                ) : (
+                  <>
+                    {layoutMode === "editorial" ? (
+                      <View style={{ gap: 12 }}>
+                        {previewListings.map((p) => {
+                          const img = optimizedImageUrl(p.primary_image, 640);
+                          return (
+                            <TouchableOpacity
+                              key={p.id}
+                              activeOpacity={0.85}
+                              onPress={() => navigation.navigate("ProductDetail", { productId: p.id })}
+                              style={[
+                                styles.editorialCard,
+                                { backgroundColor: t.cardBg, borderColor: t.border },
+                              ]}
                             >
-                              {p.description}
-                            </Text>
-                          ) : null}
-                          <Text style={{ color: accent.color, fontSize: 15.5, fontWeight: "900", marginTop: 8 }}>
-                            {formatPrice(p.price, p.currency)}
-                          </Text>
+                              {img ? (
+                                <Image source={{ uri: img }} style={styles.editorialImg} resizeMode="cover" />
+                              ) : (
+                                <View
+                                  style={[
+                                    styles.editorialImg,
+                                    { backgroundColor: t.cardAltBg, alignItems: "center", justifyContent: "center" },
+                                  ]}
+                                >
+                                  <Ionicons name="image-outline" size={28} color={t.textMuted} />
+                                </View>
+                              )}
+                              <View style={{ padding: 12 }}>
+                                <Text style={{ color: t.textMuted, fontSize: 11.5 }}>
+                                  {p.category_name || "Annonce"} · {p.city || "RDC"}
+                                </Text>
+                                <Text
+                                  style={{ color: t.textPrimary, fontSize: 15.5, fontWeight: "800", marginTop: 3 }}
+                                  numberOfLines={2}
+                                >
+                                  {p.title}
+                                </Text>
+                                {p.description ? (
+                                  <Text
+                                    style={{ color: t.textSecondary, fontSize: 12.5, marginTop: 4 }}
+                                    numberOfLines={2}
+                                  >
+                                    {p.description}
+                                  </Text>
+                                ) : null}
+                                <Text style={{ color: accent.color, fontSize: 15.5, fontWeight: "900", marginTop: 8 }}>
+                                  {formatPrice(p.price, p.currency)}
+                                </Text>
+                              </View>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    ) : (
+                      <View style={styles.grid}>
+                        {previewListings.map((p) => (
+                          <ProductCard
+                            key={p.id}
+                            product={p}
+                            showSeller={false}
+                            onPress={() => navigation.navigate("ProductDetail", { productId: p.id })}
+                          />
+                        ))}
+                      </View>
+                    )}
+
+                    <View
+                      style={[
+                        styles.seeMoreCard,
+                        { backgroundColor: t.cardBg, borderColor: t.border },
+                      ]}
+                    >
+                      <Text style={{ color: t.textPrimary, fontSize: 14, fontWeight: "800" }}>
+                        {hasMoreThanPreview
+                          ? `${previewListings.length} sur ${catalogTotal} annonces affichées`
+                          : `Catalogue complet (${catalogTotal})`}
+                      </Text>
+                      <Text style={{ color: t.textMuted, fontSize: 12.5, marginTop: 3, lineHeight: 18 }}>
+                        Parcourez tous les produits et services de ce vendeur ou explorez l'ensemble des vendeurs.
+                      </Text>
+                      <View style={{ flexDirection: "row", gap: 8, marginTop: 12 }}>
+                        <View style={{ flex: 1 }}>
+                          <PrimaryButton
+                            title={hasMoreThanPreview ? `Voir plus (${catalogTotal})` : "Voir plus"}
+                            icon="grid-outline"
+                            small
+                            onPress={() =>
+                              navigation.navigate("SellerCatalog", {
+                                username: viewProfile.username,
+                              })
+                            }
+                          />
                         </View>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              ) : (
-                <View style={styles.grid}>
-                  {visibleListings.map((p) => (
-                    <ProductCard
-                      key={p.id}
-                      product={p}
-                      showSeller={false}
-                      onPress={() => navigation.navigate("ProductDetail", { productId: p.id })}
-                    />
-                  ))}
-                </View>
-              )}
-            </View>
-          ) : null}
+                        <View style={{ flex: 1 }}>
+                          <PrimaryButton
+                            title="Tous les vendeurs"
+                            variant="outline"
+                            small
+                            onPress={() => navigation.navigate("SellerCatalog", {})}
+                          />
+                        </View>
+                      </View>
+                    </View>
+                  </>
+                )}
+              </View>
+            );
+          })() : null}
 
           {/* TAB 2: Reviews */}
           {activeTab === "avis" ? (
@@ -1370,5 +1444,11 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingHorizontal: 10,
     paddingVertical: 7,
+  },
+  seeMoreCard: {
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 15,
+    marginTop: 14,
   },
 });

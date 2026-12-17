@@ -345,7 +345,17 @@ export async function runVisualSearch(store, { buffer, mimeType }) {
 
 export async function runSellerListingSuggestions(
   store,
-  { imageFiles = [], imageUrls = [], notes = "", itemType = "", title = "", description = "", categoryId = null }
+  {
+    imageFiles = [],
+    imageUrls = [],
+    notes = "",
+    itemType = "",
+    title = "",
+    description = "",
+    categoryId = null,
+    currency = "",
+    price = "",
+  }
 ) {
   const ai = getAiClient();
   const categoriesSummary = store.categories
@@ -368,6 +378,7 @@ export async function runSellerListingSuggestions(
     if (fetchedPart) parts.push(fetchedPart);
   }
 
+  const preferredCurrency = currency === "CDF" ? "CDF" : currency === "USD" ? "USD" : "";
   const prompt = [
     "Tu aides un vendeur ou prestataire sur la marketplace Mall (Afrique / RDC) à rédiger rapidement une annonce claire et vendeuse en français.",
     `Catégories exactes (id => nom (type)) :\n${categoriesSummary}`,
@@ -376,7 +387,9 @@ export async function runSellerListingSuggestions(
     title ? `Titre actuel : "${title}"` : "",
     description ? `Description actuelle : "${description}"` : "",
     categoryId ? `Catégorie sélectionnée : ${categoryId}` : "",
-    "Rédige un titre clair (max 70 car.), une description structurée et honnête sans inventer de spécifications techniques invisibles, choisis la catégorie la plus adaptée (category_id exact), détermine item_type ('product' ou 'service'), propose des mots-clés et 2-3 conseils photo/annonce.",
+    preferredCurrency ? `Devise préférée du vendeur : ${preferredCurrency}` : "",
+    price ? `Prix actuel saisi par le vendeur : ${price}` : "",
+    "Rédige un titre clair (max 70 car.), une description structurée et honnête sans inventer de spécifications techniques invisibles, choisis la catégorie la plus adaptée (category_id exact), détermine item_type ('product' ou 'service'), propose un prix de vente réaliste adapté au marché local (suggested_price numérique > 0 et suggested_currency 'USD' ou 'CDF', en respectant tout tarif indiqué dans les notes ou la devise préférée) avec une courte justification (price_rationale), des mots-clés et 2-3 conseils photo/annonce.",
   ]
     .filter(Boolean)
     .join("\n");
@@ -402,11 +415,23 @@ export async function runSellerListingSuggestions(
               type: Type.STRING,
               description: "Uniquement si product: 'neuf', 'comme_neuf', 'bon_etat', 'satisfaisant', ou vide.",
             },
+            suggested_price: {
+              type: Type.NUMBER,
+              description: "Prix de vente conseillé (nombre positif réaliste pour le marché local).",
+            },
+            suggested_currency: {
+              type: Type.STRING,
+              description: "'USD' ou 'CDF'.",
+            },
+            price_rationale: {
+              type: Type.STRING,
+              description: "Courte phrase en français justifiant l'estimation de prix.",
+            },
             visual_attributes: { type: Type.ARRAY, items: { type: Type.STRING } },
             keywords: { type: Type.ARRAY, items: { type: Type.STRING } },
             quality_suggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
           },
-          required: ["item_type", "title", "description"],
+          required: ["item_type", "title", "description", "suggested_price", "suggested_currency"],
         },
       },
     });
@@ -416,6 +441,14 @@ export async function runSellerListingSuggestions(
 
   const parsed = JSON.parse((response.text || "{}").trim());
   const validCategory = store.categories.find((c) => c.id === parsed.category_id);
+  const rawPrice = Number(parsed.suggested_price);
+  const suggestedCurrency = parsed.suggested_currency === "CDF" ? "CDF" : "USD";
+  const suggestedPrice =
+    Number.isFinite(rawPrice) && rawPrice > 0
+      ? suggestedCurrency === "CDF"
+        ? Math.round(rawPrice)
+        : Number(rawPrice.toFixed(2))
+      : null;
 
   return {
     item_type: parsed.item_type === "service" ? "service" : "product",
@@ -423,10 +456,13 @@ export async function runSellerListingSuggestions(
     description: String(parsed.description || "").trim(),
     category_id: validCategory ? validCategory.id : "",
     condition: String(parsed.condition || "").trim(),
+    suggested_price: suggestedPrice,
+    suggested_currency: suggestedCurrency,
+    price_rationale: String(parsed.price_rationale || "").trim(),
     visual_attributes: Array.isArray(parsed.visual_attributes) ? parsed.visual_attributes : [],
     keywords: Array.isArray(parsed.keywords) ? parsed.keywords : [],
     quality_suggestions: Array.isArray(parsed.quality_suggestions) ? parsed.quality_suggestions : [],
     disclaimer:
-      "Vérifiez les caractéristiques exactes, l'état et le tarif avant de publier votre annonce.",
+      "Vérifiez les caractéristiques exactes, l'état et le tarif proposé avant de publier votre annonce.",
   };
 }

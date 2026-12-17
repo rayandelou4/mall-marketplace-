@@ -448,6 +448,7 @@ export function serializeUser(store, user, includePrivate = true) {
     average_rating: user.average_rating ?? "0.00",
     total_sales: user.total_sales ?? 0,
     total_purchases: user.total_purchases ?? 0,
+    total_listings_count: ownedProductIds.size,
     date_joined: user.date_joined,
     is_suspended: Boolean(user.is_suspended),
   };

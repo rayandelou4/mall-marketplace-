@@ -191,6 +191,8 @@ export function ListingFormScreen() {
         });
         if (aiNotes.trim()) formData.append("notes", aiNotes.trim());
         formData.append("item_type", itemType);
+        formData.append("currency", currency);
+        if (price.trim()) formData.append("price", price.trim());
         if (title.trim()) formData.append("title", title.trim());
         if (description.trim()) formData.append("description", description.trim());
         if (categoryId) formData.append("category_id", categoryId);
@@ -203,6 +205,8 @@ export function ListingFormScreen() {
           title: title.trim(),
           description: description.trim(),
           category_id: categoryId || null,
+          currency,
+          price: price.trim(),
         });
       }
       setAiSuggestion(data);
@@ -221,6 +225,12 @@ export function ListingFormScreen() {
     if (aiSuggestion.description) setDescription(aiSuggestion.description);
     if (aiSuggestion.category_id && categories.some((c) => c.id === aiSuggestion.category_id)) {
       setCategoryId(aiSuggestion.category_id);
+    }
+    if (aiSuggestion.suggested_price != null && Number(aiSuggestion.suggested_price) > 0) {
+      setPrice(String(aiSuggestion.suggested_price));
+      if (aiSuggestion.suggested_currency === "CDF" || aiSuggestion.suggested_currency === "USD") {
+        setCurrency(aiSuggestion.suggested_currency);
+      }
     }
     if (nextType === "product" && aiSuggestion.condition) {
       const mapped = aiSuggestion.condition === "satisfaisant" ? "etat_correct" : aiSuggestion.condition;
@@ -353,6 +363,18 @@ export function ListingFormScreen() {
             <Text style={[styles.suggestionLabel, { color: t.textPrimary }]}>
               {aiSuggestion.title}
             </Text>
+            {aiSuggestion.suggested_price != null && Number(aiSuggestion.suggested_price) > 0 ? (
+              <View style={{ marginBottom: 6 }}>
+                <Text style={{ fontSize: 13.5, fontWeight: "800", color: t.accent }}>
+                  Prix conseillé : {aiSuggestion.suggested_price} {aiSuggestion.suggested_currency || "USD"}
+                </Text>
+                {aiSuggestion.price_rationale ? (
+                  <Text style={{ fontSize: 11.5, color: t.textMuted, marginTop: 2 }}>
+                    {aiSuggestion.price_rationale}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
             <Text style={[styles.suggestionDesc, { color: t.textSecondary }]} numberOfLines={4}>
               {aiSuggestion.description}
             </Text>
@@ -473,13 +495,13 @@ export function ListingFormScreen() {
               </View>
             </View>
 
-            <Text style={[styles.label, { color: t.textPrimary }]}>Remise de l&apos;article</Text>
+            <Text style={[styles.label, { color: t.textPrimary }]}>Mode de vente</Text>
             <ChipSelector
               value={saleMethod}
               onChange={setSaleMethod}
               options={[
                 { value: "delivery", label: "Livraison" },
-                { value: "pickup", label: "Retrait sur place" },
+                { value: "pickup", label: "Remise à la boutique" },
               ]}
             />
 

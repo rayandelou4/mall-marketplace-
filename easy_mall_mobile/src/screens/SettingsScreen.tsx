@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from "react-native";
+import { Alert, Modal, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import { changePasswordApi } from "../api/auth";
 import {
@@ -35,7 +35,7 @@ type SettingsSection = "profil" | "boutique" | "adresses" | "securite" | "app";
 
 export function SettingsScreen() {
   const { t, theme, setTheme } = useTheme();
-  const { user, isAuthenticated, updateMe, refreshProfile } = useAuth();
+  const { user, isAuthenticated, updateMe, refreshProfile, deleteAccount } = useAuth();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [activeSection, setActiveSection] = useState<SettingsSection>(
     isAuthenticated ? "profil" : "app"
@@ -87,6 +87,12 @@ export function SettingsScreen() {
   const [oldPwd, setOldPwd] = useState("");
   const [newPwd, setNewPwd] = useState("");
   const [savingPwd, setSavingPwd] = useState(false);
+
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   const [apiUrl, setApiUrl] = useState(getApiBaseOrigin());
   const [error, setError] = useState<string | null>(null);
@@ -315,6 +321,36 @@ export function SettingsScreen() {
       Alert.alert("Erreur", err instanceof Error ? err.message : "Modification impossible.");
     } finally {
       setSavingPwd(false);
+    }
+  }
+
+  async function handleConfirmDeleteAccount() {
+    setDeleteError(null);
+    if (user?.has_password !== false && !deletePassword) {
+      setDeleteError("Veuillez saisir votre mot de passe actuel.");
+      return;
+    }
+    if (user?.has_password === false && deleteConfirmation.trim().toUpperCase() !== "SUPPRIMER") {
+      setDeleteError("Saisissez SUPPRIMER pour confirmer.");
+      return;
+    }
+    setDeletingAccount(true);
+    try {
+      await deleteAccount(
+        user?.has_password !== false
+          ? { password: deletePassword }
+          : { confirmation: deleteConfirmation.trim() }
+      );
+      setDeleteModalOpen(false);
+      Alert.alert("Compte supprimé", "Votre compte a été supprimé définitivement.");
+      navigation.reset({
+        index: 0,
+        routes: [{ name: "MainTabs" }],
+      });
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Suppression impossible.");
+    } finally {
+      setDeletingAccount(false);
     }
   }
 
@@ -731,22 +767,94 @@ export function SettingsScreen() {
         </View>
       ) : null}
 
-      {/* Security / Password Section */}
+      {/* Security / Password & Permanent Account Deletion Section */}
       {isAuthenticated && activeSection === "securite" ? (
-        <View style={[styles.card, { backgroundColor: t.cardBg, borderColor: t.border }]}>
-          <Text style={[styles.title, { color: t.textPrimary }]}>Mot de passe & Sécurité</Text>
-          {user?.has_password !== false ? (
-            <InputField label="Mot de passe actuel" value={oldPwd} onChangeText={setOldPwd} secureTextEntry />
-          ) : null}
-          <InputField label="Nouveau mot de passe" value={newPwd} onChangeText={setNewPwd} secureTextEntry />
-          <PrimaryButton
-            title={user?.has_password === false ? "Définir un mot de passe" : "Changer le mot de passe"}
-            variant="secondary"
-            loading={savingPwd}
-            onPress={handleChangePassword}
-          />
-        </View>
+        <>
+          <View style={[styles.card, { backgroundColor: t.cardBg, borderColor: t.border }]}>
+            <Text style={[styles.title, { color: t.textPrimary }]}>Mot de passe & Sécurité</Text>
+            {user?.has_password !== false ? (
+              <InputField label="Mot de passe actuel" value={oldPwd} onChangeText={setOldPwd} secureTextEntry />
+            ) : null}
+            <InputField label="Nouveau mot de passe" value={newPwd} onChangeText={setNewPwd} secureTextEntry />
+            <PrimaryButton
+              title={user?.has_password === false ? "Définir un mot de passe" : "Changer le mot de passe"}
+              variant="secondary"
+              loading={savingPwd}
+              onPress={handleChangePassword}
+            />
+          </View>
+
+          <View style={[styles.card, { backgroundColor: t.cardBg, borderColor: t.danger }]}>
+            <Text style={[styles.title, { color: t.danger }]}>Suppression définitive du compte</Text>
+            <Text style={{ color: t.textMuted, fontSize: 13, lineHeight: 19, marginBottom: 14 }}>
+              Cette action supprime définitivement votre profil, vos annonces de produits et services, vos favoris et vos adresses enregistrées.
+            </Text>
+            <PrimaryButton
+              title="Supprimer mon compte définitivement"
+              variant="danger"
+              icon="trash-outline"
+              onPress={() => {
+                setDeletePassword("");
+                setDeleteConfirmation("");
+                setDeleteError(null);
+                setDeleteModalOpen(true);
+              }}
+            />
+          </View>
+        </>
       ) : null}
+
+      <Modal
+        visible={deleteModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !deletingAccount && setDeleteModalOpen(false)}
+      >
+        <View style={[styles.modalBackdrop, { backgroundColor: t.overlayBg }]}>
+          <View style={[styles.modalCard, { backgroundColor: t.cardBg, borderColor: t.border }]}>
+            <Text style={[styles.title, { color: t.danger }]}>Confirmer la suppression</Text>
+            <Text style={{ color: t.textMuted, fontSize: 13, lineHeight: 19, marginBottom: 12 }}>
+              Votre compte @{user?.username} et toutes vos annonces seront supprimés de façon irréversible.
+            </Text>
+            <ErrorBanner message={deleteError} />
+            {user?.has_password !== false ? (
+              <InputField
+                label="Mot de passe actuel"
+                value={deletePassword}
+                onChangeText={setDeletePassword}
+                secureTextEntry
+                required
+              />
+            ) : (
+              <InputField
+                label="Tapez SUPPRIMER pour confirmer"
+                value={deleteConfirmation}
+                onChangeText={setDeleteConfirmation}
+                placeholder="SUPPRIMER"
+                required
+              />
+            )}
+            <View style={{ flexDirection: "row", gap: 10, marginTop: 6 }}>
+              <View style={{ flex: 1 }}>
+                <PrimaryButton
+                  title="Annuler"
+                  variant="outline"
+                  disabled={deletingAccount}
+                  onPress={() => setDeleteModalOpen(false)}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <PrimaryButton
+                  title="Supprimer"
+                  variant="danger"
+                  loading={deletingAccount}
+                  onPress={handleConfirmDeleteAccount}
+                />
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* App Appearance & Backend API URL Section */}
       {(!isAuthenticated || activeSection === "app") ? (
@@ -857,5 +965,15 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 10,
     paddingVertical: 10,
+  },
+  modalBackdrop: {
+    flex: 1,
+    justifyContent: "center",
+    padding: 20,
+  },
+  modalCard: {
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 18,
   },
 });

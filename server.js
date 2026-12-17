@@ -931,6 +931,79 @@ api.patch("/accounts/me/", requireAuth, (req, res) => {
   return res.json(serializeUser(store, req.user, true));
 });
 
+function handleDeleteMyAccount(req, res) {
+  const user = req.user;
+  const uid = user.id;
+  const emailLower = String(user.email || "").toLowerCase();
+
+  if (user.has_password !== false) {
+    const password = String(req.body?.password || "");
+    if (!password) {
+      return res.status(400).json({ detail: "Veuillez saisir votre mot de passe actuel pour confirmer." });
+    }
+    if (!bcrypt.compareSync(password, user.password_hash)) {
+      return res.status(403).json({ detail: "Mot de passe incorrect." });
+    }
+  } else {
+    const confirmation = String(req.body?.confirmation || "").trim().toUpperCase();
+    if (confirmation !== "SUPPRIMER") {
+      return res.status(400).json({
+        detail: "Saisissez SUPPRIMER pour confirmer la suppression définitive du compte.",
+      });
+    }
+  }
+
+  const ownedProductIds = new Set(
+    store.products.filter((p) => p.seller_id === uid).map((p) => p.id)
+  );
+
+  store.products = store.products.filter((p) => p.seller_id !== uid);
+  store.favorites = store.favorites.filter(
+    (f) => f.user_id !== uid && !ownedProductIds.has(f.product_id)
+  );
+  store.sellerFavorites = store.sellerFavorites.filter(
+    (sf) => sf.user_id !== uid && sf.seller_id !== uid
+  );
+  store.savedSearches = store.savedSearches.filter((ss) => ss.user_id !== uid);
+  store.privateAddresses = store.privateAddresses.filter((a) => a.user_id !== uid);
+  store.deliveryOptions = store.deliveryOptions.filter((d) => d.seller_id !== uid);
+  store.pickupLocations = store.pickupLocations.filter((p) => p.seller_id !== uid);
+  store.promotions = store.promotions.filter((pr) => pr.seller_id !== uid);
+  store.notifications = store.notifications.filter((n) => n.user_id !== uid);
+  store.certifications = store.certifications.filter((c) => c.user_id !== uid);
+  store.verificationRequests = store.verificationRequests.filter((r) => r.user_id !== uid);
+  store.verificationDocuments = store.verificationDocuments.filter((d) => d.user_id !== uid);
+  store.productReports = store.productReports.filter((r) => !ownedProductIds.has(r.product_id));
+  store.stockMovements = store.stockMovements.filter((m) => !ownedProductIds.has(m.product_id));
+  store.productActivities = store.productActivities.filter((a) => !ownedProductIds.has(a.product_id));
+  store.negotiations = store.negotiations.filter(
+    (n) =>
+      !((n.buyer_id === uid || n.seller_id === uid || ownedProductIds.has(n.product_id)) && n.status === "open")
+  );
+
+  store.sellerLocations.delete(uid);
+  store.locationPreferences.delete(uid);
+  store.notificationPreferences.delete(uid);
+  store.loyaltyAccounts.delete(uid);
+  store.hiddenOrderIds.delete(uid);
+  store.hiddenSaleIds.delete(uid);
+  if (emailLower) {
+    store.emailVerificationCodes.delete(emailLower);
+    store.passwordResetCodes.delete(emailLower);
+  }
+
+  if (req.body?.refresh) {
+    store.blacklistedRefreshTokens.add(String(req.body.refresh));
+  }
+
+  store.users = store.users.filter((u) => u.id !== uid);
+
+  return res.json({ detail: "Votre compte et vos données ont été supprimés définitivement." });
+}
+
+api.delete("/accounts/me/", requireAuth, handleDeleteMyAccount);
+api.post("/accounts/me/delete/", requireAuth, handleDeleteMyAccount);
+
 api.get("/accounts/users/:username/", (req, res) => {
   const target = store.users.find(
     (u) => u.username.toLowerCase() === String(req.params.username).toLowerCase()
@@ -4035,6 +4108,8 @@ api.post("/seller-assistant/suggestions/", requireAuth, upload.array("images", 3
       title,
       description,
       categoryId: req.body?.category_id || null,
+      currency: String(req.body?.currency || "").trim(),
+      price: String(req.body?.price || "").trim(),
     });
     return res.json(suggestions);
   } catch (err) {

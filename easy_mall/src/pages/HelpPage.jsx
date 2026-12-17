@@ -149,7 +149,7 @@ export default function HelpPage() {
                 </details>
                 <details className={cx("border-b py-4", t.border)}>
                   <summary className={cx("cursor-pointer text-sm font-semibold", t.textPrimary)}>Dois-je fournir une adresse ?</summary>
-                  <p className={cx("mt-2 text-sm leading-6", t.textMuted)}>Seulement si le produit doit être livré. Pour une remise en main propre, aucune adresse de livraison n’est nécessaire.</p>
+                  <p className={cx("mt-2 text-sm leading-6", t.textMuted)}>Seulement si le produit doit être livré. Pour une remise à la boutique, aucune adresse de livraison n’est nécessaire.</p>
                 </details>
                 <details className={cx("border-b py-4", t.border)}>
                   <summary className={cx("cursor-pointer text-sm font-semibold", t.textPrimary)}>Puis-je acheter un service dans le panier ?</summary>

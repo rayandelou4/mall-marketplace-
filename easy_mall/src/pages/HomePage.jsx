@@ -37,8 +37,8 @@ const TESTIMONIALS = [
 ];
 
 const FAQS = [
-  { q: "Comment se passe le paiement ?", a: "Convenez de la remise avec le vendeur via la messagerie, puis payez en espèces en main propre au moment de la remise." },
-  { q: "Quels moyens de paiement sont acceptés ?", a: "Pour le moment : espèces à la remise en main propre. Le paiement Mobile Money (M-Pesa, Orange Money, Airtel Money) arrive bientôt." },
+  { q: "Comment se passe le paiement ?", a: "Convenez de la remise avec le vendeur via la messagerie, puis payez en espèces au moment de la livraison ou de la remise à la boutique." },
+  { q: "Quels moyens de paiement sont acceptés ?", a: "Pour le moment : espèces à la livraison ou à la remise à la boutique. Le paiement Mobile Money (M-Pesa, Orange Money, Airtel Money) arrive bientôt." },
   { q: "Comment un vendeur est-il vérifié ?", a: "Chaque vendeur confirme son adresse e-mail avant de pouvoir publier sa première annonce." },
   { q: "Que faire en cas de litige ?", a: "Signalez un litige depuis votre commande afin que notre équipe puisse examiner la situation." },
   { q: "Dans quels pays Mall est-il disponible ?", a: "Mall est disponible en RDC et s'étend progressivement à d'autres pays d'Afrique." },

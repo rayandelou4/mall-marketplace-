@@ -353,7 +353,7 @@ export function ProductDetailScreen() {
               <Ionicons name="car-outline" size={16} color={t.textMuted} />
               <Text style={{ color: t.textSecondary, fontSize: 13 }}>
                 {product.sale_method === "pickup"
-                  ? "Retrait sur place uniquement"
+                  ? "Remise à la boutique uniquement"
                   : Number(product.shipping_cost || 0) > 0
                   ? `Livraison : ${formatPrice(product.shipping_cost, product.currency)}`
                   : "Livraison gratuite"}

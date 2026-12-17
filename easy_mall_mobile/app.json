@@ -4,16 +4,20 @@
     "slug": "easy-mall-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "scheme": "mall",
+    "newArchEnabled": true,
     "splash": {
-      "backgroundColor": "#4F46E5",
+      "image": "./assets/splash-icon.png",
+      "backgroundColor": "#362EBF",
       "resizeMode": "contain"
     },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "cd.mall.mobile",
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "Mall utilise l'appareil photo pour photographier vos annonces, justificatifs et pièces de litige.",
         "NSPhotoLibraryUsageDescription": "Mall accède à vos photos pour illustrer vos annonces, votre boutique et vos messages.",
         "NSMicrophoneUsageDescription": "Mall utilise le microphone pour enregistrer des messages vocaux dans la messagerie."
@@ -22,13 +26,18 @@
     "android": {
       "package": "cd.mall.mobile",
       "adaptiveIcon": {
-        "backgroundColor": "#4F46E5"
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#362EBF"
       },
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
         "android.permission.READ_MEDIA_IMAGES"
       ]
+    },
+    "web": {
+      "bundler": "metro",
+      "favicon": "./assets/favicon.png"
     },
     "plugins": [
       [
@@ -43,7 +52,10 @@
         {
           "microphonePermission": "Mall utilise le microphone pour envoyer des messages vocaux."
         }
-      ]
+      ],
+      "expo-asset",
+      "expo-document-picker",
+      "expo-font"
     ]
   }
 }

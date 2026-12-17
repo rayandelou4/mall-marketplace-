@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import {
+  deleteMyAccountApi,
   fetchMeApi,
   googleLoginApi,
   loginApi,
@@ -33,6 +34,7 @@ interface AuthContextValue {
   updateMe: (payload: Partial<User>) => Promise<User>;
   refreshProfile: () => Promise<User | null>;
   logout: () => Promise<void>;
+  deleteAccount: (payload: { password?: string; confirmation?: string }) => Promise<{ detail: string }>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -131,6 +133,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  async function deleteAccount(payload: { password?: string; confirmation?: string }) {
+    const res = await deleteMyAccountApi({ ...payload, refresh: getRefreshToken() });
+    await clearSessionTokens();
+    setUser(null);
+    return res;
+  }
+
   return (
     <AuthContext.Provider
       value={{
@@ -145,6 +154,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updateMe,
         refreshProfile,
         logout,
+        deleteAccount,
       }}
     >
       {children}

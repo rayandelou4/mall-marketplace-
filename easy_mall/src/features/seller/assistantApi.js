@@ -10,6 +10,8 @@ export const requestListingSuggestions = ({
   title = "",
   description = "",
   category_id = null,
+  currency = "",
+  price = "",
 }) => {
   if (files.length > 0) {
     const formData = new FormData();
@@ -22,6 +24,8 @@ export const requestListingSuggestions = ({
     if (title) formData.append("title", title);
     if (description) formData.append("description", description);
     if (category_id) formData.append("category_id", category_id);
+    if (currency) formData.append("currency", currency);
+    if (price !== "" && price != null) formData.append("price", String(price));
     return apiRequest("/seller-assistant/suggestions/", { method: "POST", body: formData });
   }
 
@@ -34,6 +38,8 @@ export const requestListingSuggestions = ({
       title,
       description,
       category_id,
+      currency,
+      price,
     },
   });
 };

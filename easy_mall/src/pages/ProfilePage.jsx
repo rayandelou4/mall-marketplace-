@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
+  ArrowRight,
   CalendarDays,
   CheckCircle2,
   Clock,
@@ -37,7 +38,7 @@ import { ProfileCustomizerPanel } from "../features/profile/ProfileCustomizerPan
 import { getProfileTheme, safeExternalHref } from "../features/profile/profileThemes";
 import {
   addSellerFavorite,
-  fetchProducts,
+  fetchProductsPaginated,
   fetchSellerFavorites,
   removeSellerFavorite,
 } from "../features/catalog/api";
@@ -101,6 +102,7 @@ export default function ProfilePage() {
     favoriteError: null,
     profile: null,
     products: [],
+    totalProductsCount: 0,
     reviews: [],
     sellerFavorite: null,
     favoriteSaving: false,
@@ -121,7 +123,7 @@ export default function ProfilePage() {
 
     Promise.allSettled([
       fetchPublicProfile(username),
-      fetchProducts({ seller: username }),
+      fetchProductsPaginated({ seller: username, page_size: 24 }),
       fetchReviews({ user: username }),
       sellerFavoritesRequest,
     ]).then(([profileResult, productsResult, reviewsResult, favoritesResult]) => {
@@ -136,10 +138,14 @@ export default function ProfilePage() {
         return;
       }
 
-      const products =
-        productsResult.status === "fulfilled" && Array.isArray(productsResult.value)
-          ? productsResult.value
+      const rawProdPayload = productsResult.status === "fulfilled" ? productsResult.value : null;
+      const products = Array.isArray(rawProdPayload?.results)
+        ? rawProdPayload.results
+        : Array.isArray(rawProdPayload)
+          ? rawProdPayload
           : [];
+      const totalProductsCount =
+        typeof rawProdPayload?.count === "number" ? rawProdPayload.count : products.length;
       const reviews =
         reviewsResult.status === "fulfilled" && Array.isArray(reviewsResult.value)
           ? reviewsResult.value
@@ -167,6 +173,7 @@ export default function ProfilePage() {
             : null,
         profile: loadedProfile,
         products,
+        totalProductsCount,
         reviews,
         sellerFavorite:
           sellerFavorites.find((favorite) => favorite.seller_username === username) || null,
@@ -751,7 +758,7 @@ export default function ProfilePage() {
                       {sections.show_stats === false && isOwner ? " · Masqué" : ""}
                     </p>
                     <p className={cx("mt-1 font-mono text-2xl font-semibold tabular-nums", t.textPrimary)}>
-                      {products.length}
+                      {state.totalProductsCount || products.length}
                     </p>
                   </div>
                   <Package className={cx("h-5 w-5", accent.accentText)} />
@@ -765,7 +772,7 @@ export default function ProfilePage() {
               className={cx("mt-8 flex items-center gap-6 overflow-x-auto border-b", t.border)}
             >
               {[
-                { id: "catalogue", label: `Catalogue (${products.length})`, visible: true },
+                { id: "catalogue", label: `Catalogue (${state.totalProductsCount || products.length})`, visible: true },
                 {
                   id: "avis",
                   label: `Avis (${reviews.length})`,
@@ -793,188 +800,261 @@ export default function ProfilePage() {
             </nav>
 
             {/* Tab 1: Catalogue */}
-            {activeTab === "catalogue" && (
-              <div className="mt-6">
-                {/* Optional Pinned Showcase */}
-                {featuredProducts.length > 0 && (
-                  <section className="mb-8" aria-label="Sélection mise en avant">
-                    <SectionHeading
-                      title="Sélection mise en avant"
-                      subtitle="Articles épinglés en vitrine"
-                      t={t}
-                    />
-                    <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
-                      {featuredProducts.map((p, i) => (
-                        <ProductCard key={p.id} product={p} index={i} t={t} />
+            {activeTab === "catalogue" && (() => {
+              const PREVIEW_LIMIT = 6;
+              const catalogTotal = state.totalProductsCount || products.length;
+              const previewProducts = visibleProducts.slice(0, PREVIEW_LIMIT);
+              const hasMoreThanPreview =
+                visibleProducts.length > PREVIEW_LIMIT || catalogTotal > PREVIEW_LIMIT;
+              const sellerCatalogPath = `/vendeurs/${encodeURIComponent(username)}/catalogue`;
+              const productsOnlyCount = products.filter((p) => p.item_type !== "service").length;
+              const servicesOnlyCount = products.filter((p) => p.item_type === "service").length;
+
+              return (
+                <div className="mt-6">
+                  {/* Optional Pinned Showcase */}
+                  {featuredProducts.length > 0 && (
+                    <section className="mb-8" aria-label="Sélection mise en avant">
+                      <SectionHeading
+                        title="Sélection mise en avant"
+                        subtitle="Articles épinglés en vitrine"
+                        t={t}
+                      />
+                      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+                        {featuredProducts.map((p, i) => (
+                          <ProductCard key={p.id} product={p} index={i} t={t} />
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Section Header for Seller Catalog */}
+                  {products.length > 0 && (
+                    <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+                      <div>
+                        <h2 className={cx("text-lg font-bold tracking-tight", t.textPrimary)}>
+                          Produits et services de {displayName}
+                        </h2>
+                        <p className={cx("mt-0.5 text-xs", t.textMuted)}>
+                          {productsOnlyCount} produit{productsOnlyCount > 1 ? "s" : ""} · {servicesOnlyCount} service{servicesOnlyCount > 1 ? "s" : ""}
+                          {catalogTotal > products.length ? ` · ${catalogTotal} au total` : ""}
+                        </p>
+                      </div>
+                      <Link
+                        to={sellerCatalogPath}
+                        className={cx("inline-flex items-center gap-1.5 text-xs font-semibold hover:underline whitespace-nowrap shrink-0", accent.accentText)}
+                      >
+                        Ouvrir la page catalogue
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                    </div>
+                  )}
+
+                  {/* Search + Filter + Sort Toolbar */}
+                  {products.length > 0 && (
+                    <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="relative flex-1 sm:max-w-xs">
+                        <Search className={cx("pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2", t.textMuted)} />
+                        <input
+                          type="search"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder={`Rechercher chez ${displayName}…`}
+                          className={cx(
+                            "w-full rounded-xl border py-2 pl-9 pr-3 text-sm outline-none focus:border-indigo-500",
+                            t.inputBg,
+                            t.border,
+                            t.textPrimary
+                          )}
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {hasBothTypes && (
+                          <div className={cx("flex items-center gap-1 rounded-xl border p-1", t.border)}>
+                            {[
+                              ["all", "Tout"],
+                              ["product", "Produits"],
+                              ["service", "Services"],
+                            ].map(([val, lbl]) => (
+                              <button
+                                key={val}
+                                type="button"
+                                onClick={() => setTypeFilter(val)}
+                                className={cx(
+                                  "rounded-lg px-2.5 py-1 text-xs font-medium transition whitespace-nowrap",
+                                  typeFilter === val ? accent.activeFilter : t.textMuted
+                                )}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <select
+                          value={sortBy}
+                          onChange={(e) => setSortBy(e.target.value)}
+                          aria-label="Trier les annonces"
+                          className={cx(
+                            "rounded-xl border px-3 py-2 text-xs font-medium outline-none",
+                            t.inputBg,
+                            t.border,
+                            t.textPrimary
+                          )}
+                        >
+                          <option value="recent">Plus récents</option>
+                          <option value="price_asc">Prix croissant</option>
+                          <option value="price_desc">Prix décroissant</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  {categoryOptions.length > 1 && (
+                    <div className="mb-5 flex flex-wrap gap-2" aria-label="Filtrer par catégorie">
+                      <button
+                        type="button"
+                        onClick={() => setCategoryFilter("all")}
+                        className={cx(
+                          "rounded-lg border px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap",
+                          categoryFilter === "all" ? accent.activeFilter : cx(t.border, t.textMuted)
+                        )}
+                      >
+                        Toutes ({catalogTotal})
+                      </button>
+                      {categoryOptions.map(([id, name]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setCategoryFilter(id)}
+                          className={cx(
+                            "rounded-lg border px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap",
+                            categoryFilter === id ? accent.activeFilter : cx(t.border, t.textMuted)
+                          )}
+                        >
+                          {name}
+                        </button>
                       ))}
                     </div>
-                  </section>
-                )}
+                  )}
 
-                {/* Search + Filter + Sort Toolbar */}
-                {products.length > 0 && (
-                  <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="relative flex-1 sm:max-w-xs">
-                      <Search className={cx("pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2", t.textMuted)} />
-                      <input
-                        type="search"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder={`Rechercher chez ${displayName}…`}
-                        className={cx(
-                          "w-full rounded-xl border py-2 pl-9 pr-3 text-sm outline-none focus:border-indigo-500",
-                          t.inputBg,
-                          t.border,
-                          t.textPrimary
-                        )}
-                      />
+                  {state.productsError ? (
+                    <p role="status" className={cx("text-sm", t.textMuted)}>
+                      Les annonces n’ont pas pu être chargées : {state.productsError}
+                    </p>
+                  ) : visibleProducts.length === 0 ? (
+                    <div className={cx("rounded-2xl border p-8 text-center", t.cardBorder, t.cardBg)}>
+                      <p className={cx("text-sm font-medium", t.textPrimary)}>
+                        {products.length === 0
+                          ? "Aucune annonce publiée pour l'instant."
+                          : "Aucune annonce ne correspond à ces filtres."}
+                      </p>
+                      {isOwner && products.length === 0 && (
+                        <Link
+                          to="/vendeur/annonces/nouvelle"
+                          className={cx("mt-3 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold", accent.primaryBtn)}
+                        >
+                          <Plus className="h-3.5 w-3.5" /> Publier une première annonce
+                        </Link>
+                      )}
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {hasBothTypes && (
-                        <div className={cx("flex items-center gap-1 rounded-xl border p-1", t.border)}>
-                          {[
-                            ["all", "Tout"],
-                            ["product", "Produits"],
-                            ["service", "Services"],
-                          ].map(([val, lbl]) => (
-                            <button
-                              key={val}
-                              type="button"
-                              onClick={() => setTypeFilter(val)}
+                  ) : (
+                    <>
+                      {layoutMode === "editorial" ? (
+                        <div className={gridClass}>
+                          {previewProducts.map((p) => (
+                            <Link
+                              key={p.id}
+                              to={`/produit/${p.id}`}
                               className={cx(
-                                "rounded-lg px-2.5 py-1 text-xs font-medium transition whitespace-nowrap",
-                                typeFilter === val ? accent.activeFilter : t.textMuted
+                                "group flex flex-col overflow-hidden rounded-2xl border transition hover:-translate-y-0.5 hover:shadow-lg",
+                                t.cardBorder,
+                                t.cardBg
                               )}
                             >
-                              {lbl}
-                            </button>
+                              <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+                                {p.primary_image ? (
+                                  <img
+                                    src={optimizedImageUrl(p.primary_image, 640)}
+                                    alt={p.title}
+                                    className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
+                                  />
+                                ) : (
+                                  <div className="flex h-full items-center justify-center text-xs text-slate-400">
+                                    Sans photo
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex flex-1 flex-col p-4">
+                                <div className={cx("flex items-center gap-2 text-xs", t.textMuted)}>
+                                  <span>{p.category_name || "Annonce"}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{p.city || "RDC"}</span>
+                                </div>
+                                <h3 className={cx("mt-1.5 text-base font-semibold line-clamp-1", t.textPrimary)}>
+                                  {p.title}
+                                </h3>
+                                {p.description && (
+                                  <p className={cx("mt-1 text-xs leading-relaxed line-clamp-2", t.textMuted)}>
+                                    {p.description}
+                                  </p>
+                                )}
+                                <p className={cx("mt-auto pt-3 font-mono text-base font-semibold tabular-nums", t.textPrimary)}>
+                                  {formatPrice(p.price, p.currency)}
+                                </p>
+                              </div>
+                            </Link>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className={gridClass}>
+                          {previewProducts.map((p, i) => (
+                            <ProductCard key={p.id} product={p} index={i} t={t} />
                           ))}
                         </div>
                       )}
 
-                      <select
-                        value={sortBy}
-                        onChange={(e) => setSortBy(e.target.value)}
-                        aria-label="Trier les annonces"
-                        className={cx(
-                          "rounded-xl border px-3 py-2 text-xs font-medium outline-none",
-                          t.inputBg,
-                          t.border,
-                          t.textPrimary
-                        )}
-                      >
-                        <option value="recent">Plus récents</option>
-                        <option value="price_asc">Prix croissant</option>
-                        <option value="price_desc">Prix décroissant</option>
-                      </select>
-                    </div>
-                  </div>
-                )}
-
-                {categoryOptions.length > 1 && (
-                  <div className="mb-5 flex flex-wrap gap-2" aria-label="Filtrer par catégorie">
-                    <button
-                      type="button"
-                      onClick={() => setCategoryFilter("all")}
-                      className={cx(
-                        "rounded-lg border px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap",
-                        categoryFilter === "all" ? accent.activeFilter : cx(t.border, t.textMuted)
-                      )}
-                    >
-                      Toutes ({products.length})
-                    </button>
-                    {categoryOptions.map(([id, name]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setCategoryFilter(id)}
-                        className={cx(
-                          "rounded-lg border px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap",
-                          categoryFilter === id ? accent.activeFilter : cx(t.border, t.textMuted)
-                        )}
-                      >
-                        {name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {state.productsError ? (
-                  <p role="status" className={cx("text-sm", t.textMuted)}>
-                    Les annonces n’ont pas pu être chargées : {state.productsError}
-                  </p>
-                ) : visibleProducts.length === 0 ? (
-                  <div className={cx("rounded-2xl border p-8 text-center", t.cardBorder, t.cardBg)}>
-                    <p className={cx("text-sm font-medium", t.textPrimary)}>
-                      {products.length === 0
-                        ? "Aucune annonce publiée pour l'instant."
-                        : "Aucune annonce ne correspond à ces filtres."}
-                    </p>
-                    {isOwner && products.length === 0 && (
-                      <Link
-                        to="/vendeur/annonces/nouvelle"
-                        className={cx("mt-3 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold", accent.primaryBtn)}
-                      >
-                        <Plus className="h-3.5 w-3.5" /> Publier une première annonce
-                      </Link>
-                    )}
-                  </div>
-                ) : layoutMode === "editorial" ? (
-                  <div className={gridClass}>
-                    {visibleProducts.map((p) => (
-                      <Link
-                        key={p.id}
-                        to={`/produit/${p.id}`}
-                        className={cx(
-                          "group flex flex-col overflow-hidden rounded-2xl border transition hover:-translate-y-0.5 hover:shadow-lg",
-                          t.cardBorder,
-                          t.cardBg
-                        )}
-                      >
-                        <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
-                          {p.primary_image ? (
-                            <img
-                              src={optimizedImageUrl(p.primary_image, 640)}
-                              alt={p.title}
-                              className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
-                            />
-                          ) : (
-                            <div className="flex h-full items-center justify-center text-xs text-slate-400">
-                              Sans photo
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex flex-1 flex-col p-4">
-                          <div className={cx("flex items-center gap-2 text-xs", t.textMuted)}>
-                            <span>{p.category_name || "Annonce"}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{p.city || "RDC"}</span>
-                          </div>
-                          <h3 className={cx("mt-1.5 text-base font-semibold line-clamp-1", t.textPrimary)}>
-                            {p.title}
-                          </h3>
-                          {p.description && (
-                            <p className={cx("mt-1 text-xs leading-relaxed line-clamp-2", t.textMuted)}>
-                              {p.description}
-                            </p>
-                          )}
-                          <p className={cx("mt-auto pt-3 font-mono text-base font-semibold tabular-nums", t.textPrimary)}>
-                            {formatPrice(p.price, p.currency)}
+                      {/* Voir plus / Full Seller Catalog Banner */}
+                      <div className={cx("mt-7 flex flex-col gap-3 rounded-2xl border p-5 sm:flex-row sm:items-center sm:justify-between", t.cardBorder, t.cardBg)}>
+                        <div>
+                          <p className={cx("text-sm font-semibold", t.textPrimary)}>
+                            {hasMoreThanPreview
+                              ? `Vous visualisez ${previewProducts.length} annonces sur ${catalogTotal} disponibles`
+                              : `Toutes les annonces de ${displayName} et des vendeurs Mall`}
+                          </p>
+                          <p className={cx("mt-0.5 text-xs", t.textMuted)}>
+                            Explorez le catalogue complet avec filtres avancés, tri par prix et produits de tous les vendeurs.
                           </p>
                         </div>
-                      </Link>
-                    ))}
-                  </div>
-                ) : (
-                  <div className={gridClass}>
-                    {visibleProducts.map((p, i) => (
-                      <ProductCard key={p.id} product={p} index={i} t={t} />
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+                        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                          <Link
+                            to={sellerCatalogPath}
+                            className={cx(
+                              "inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition whitespace-nowrap",
+                              accent.primaryBtn
+                            )}
+                          >
+                            {hasMoreThanPreview ? `Voir plus (${catalogTotal})` : "Voir plus"}
+                            <ArrowRight className="h-4 w-4" />
+                          </Link>
+                          <Link
+                            to="/catalogue-vendeurs"
+                            className={cx(
+                              "inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition hover:border-indigo-400 whitespace-nowrap",
+                              t.border,
+                              t.textPrimary
+                            )}
+                          >
+                            Tous les vendeurs
+                          </Link>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Tab 2: Reviews */}
             {activeTab === "avis" && (
@@ -1163,7 +1243,7 @@ export default function ProfilePage() {
                     </ul>
                   ) : (
                     <p className={cx("mt-3 text-sm", t.textMuted)}>
-                      Remise en main propre ou livraison à convenir directement avec le vendeur via la messagerie.
+                      Remise à la boutique ou livraison à convenir directement avec le vendeur via la messagerie.
                     </p>
                   )}
 

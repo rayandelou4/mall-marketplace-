@@ -409,7 +409,7 @@ export default function ProductPage() {
                 {product.item_type !== "service" && (
                   <p className={cx("mt-1 text-sm", t.textMuted)}>
                     {product.sale_method === "pickup"
-                      ? "Remise en main propre avec le vendeur"
+                      ? "Remise à la boutique avec le vendeur"
                       : `Livraison${Number(product.shipping_cost) > 0 ? ` : ${formatPrice(product.shipping_cost, product.currency)}` : ""}`}
                   </p>
                 )}
@@ -637,7 +637,7 @@ export default function ProductPage() {
                                     {shipCost > 0
                                       ? `Livraison : ${formatPrice(shipCost, product.currency)}`
                                       : product.sale_method === "pickup"
-                                        ? "Remise en main propre"
+                                        ? "Remise à la boutique"
                                         : "Livraison offerte"}
                                   </span>
                                   <span className={cx("font-mono text-sm font-semibold tabular-nums", t.textPrimary)}>

@@ -23,6 +23,7 @@ export type RootStackParamList = {
   SellerDashboard: { initialSection?: string } | undefined;
   ListingForm: { productId?: string } | undefined;
   PublicProfile: { username: string; openCustomizer?: boolean };
+  SellerCatalog: { username?: string } | undefined;
   ChatThread: {
     conversationId: string;
     otherUsername: string;

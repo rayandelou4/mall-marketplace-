@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { CheckCircle2, Lock, Mail, MapPin, Pencil, Plus, Store, Trash2, UserRound } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Lock, Mail, MapPin, Pencil, Plus, Store, Trash2, UserRound, X } from "lucide-react";
 import { SiteHeader } from "../components/layout/SiteHeader";
 import { SiteFooter } from "../components/layout/SiteFooter";
 import { SectionHeading } from "../components/ui/StatusBlocks";
@@ -41,7 +41,7 @@ const SETTINGS_SECTIONS = [
   { id: "profil", label: "Profil personnel", description: "Identité, photo, bio et contact", icon: UserRound },
   { id: "boutique", label: "Boutique & Vendeur", description: "Statut, vitrine et contact WhatsApp", icon: Store },
   { id: "adresses", label: "Adresses de livraison", description: "Vos adresses privées de commande", icon: MapPin },
-  { id: "securite", label: "Mot de passe", description: "Sécurité et accès au compte", icon: Lock },
+  { id: "securite", label: "Sécurité & Compte", description: "Mot de passe et suppression du compte", icon: Lock },
 ];
 
 function resolveInitialSection(searchParams, hash) {
@@ -54,7 +54,7 @@ function resolveInitialSection(searchParams, hash) {
 
 export default function SettingsPage() {
   const { t } = useTheme();
-  const { user, isAuthenticated, bootstrapping, updateUser, resendEmailVerification, authLoading } = useAuth();
+  const { user, isAuthenticated, bootstrapping, updateUser, resendEmailVerification, authLoading, deleteAccount } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -310,6 +310,12 @@ export default function SettingsPage() {
   const [passwordNotice, setPasswordNotice] = useState(null);
   const [savingPassword, setSavingPassword] = useState(false);
 
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const [deleteError, setDeleteError] = useState(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
   const [addresses, setAddresses] = useState([]);
   const [addressesLoading, setAddressesLoading] = useState(false);
   const [addressForm, setAddressForm] = useState(EMPTY_ADDRESS);
@@ -493,6 +499,33 @@ export default function SettingsPage() {
       setPasswordError(err.message);
     } finally {
       setSavingPassword(false);
+    }
+  }
+
+  async function handleDeleteAccountSubmit(e) {
+    e.preventDefault();
+    setDeleteError(null);
+    if (user?.has_password !== false && !deletePassword) {
+      setDeleteError("Veuillez saisir votre mot de passe actuel pour confirmer.");
+      return;
+    }
+    if (user?.has_password === false && deleteConfirmation.trim().toUpperCase() !== "SUPPRIMER") {
+      setDeleteError("Saisissez SUPPRIMER en majuscules pour confirmer.");
+      return;
+    }
+    setDeletingAccount(true);
+    try {
+      await deleteAccount(
+        user?.has_password !== false
+          ? { password: deletePassword }
+          : { confirmation: deleteConfirmation.trim() }
+      );
+      setDeleteModalOpen(false);
+      navigate("/auth", { replace: true });
+    } catch (err) {
+      setDeleteError(err?.message || "Impossible de supprimer ce compte.");
+    } finally {
+      setDeletingAccount(false);
     }
   }
 
@@ -1095,32 +1128,136 @@ export default function SettingsPage() {
             )}
 
             {activeSection === "securite" && (
-              <section aria-label="Mot de passe et sécurité" className={cx("rounded-2xl border p-5 sm:p-6", t.cardBorder, t.cardBg)}>
-                <div className="mb-5">
-                  <h2 className={cx("text-lg font-semibold", t.textPrimary)}>Mot de passe & Sécurité</h2>
-                  <p className={cx("mt-1 text-sm", t.textMuted)}>
-                    {user?.has_password === false
-                      ? "Vous êtes connecté avec Google. Vous pouvez définir un mot de passe pour vous connecter aussi par e-mail."
-                      : "Modifiez votre mot de passe pour protéger votre compte."}
-                  </p>
-                </div>
+              <div className="flex flex-col gap-6">
+                <section aria-label="Mot de passe et sécurité" className={cx("rounded-2xl border p-5 sm:p-6", t.cardBorder, t.cardBg)}>
+                  <div className="mb-5">
+                    <h2 className={cx("text-lg font-semibold", t.textPrimary)}>Mot de passe & Sécurité</h2>
+                    <p className={cx("mt-1 text-sm", t.textMuted)}>
+                      {user?.has_password === false
+                        ? "Vous êtes connecté avec Google. Vous pouvez définir un mot de passe pour vous connecter aussi par e-mail."
+                        : "Modifiez votre mot de passe pour protéger votre compte."}
+                    </p>
+                  </div>
 
-                <form onSubmit={handlePasswordSubmit} className="flex flex-col gap-4">
-                  {passwordError && <Alert type="error">{passwordError}</Alert>}
-                  {passwordNotice && !passwordError && <Alert type="success">{passwordNotice}</Alert>}
-                  {user?.has_password !== false && (
-                    <PasswordField label="Mot de passe actuel" value={oldPassword} onChange={setOldPassword} autoComplete="current-password" t={t} />
-                  )}
-                  <PasswordField label="Nouveau mot de passe" value={newPassword} onChange={setNewPassword} autoComplete="new-password" t={t} />
-                  <Button type="submit" loading={savingPassword}>
-                    {user?.has_password === false ? "Définir un mot de passe" : "Modifier le mot de passe"}
-                  </Button>
-                </form>
-              </section>
+                  <form onSubmit={handlePasswordSubmit} className="flex flex-col gap-4">
+                    {passwordError && <Alert type="error">{passwordError}</Alert>}
+                    {passwordNotice && !passwordError && <Alert type="success">{passwordNotice}</Alert>}
+                    {user?.has_password !== false && (
+                      <PasswordField label="Mot de passe actuel" value={oldPassword} onChange={setOldPassword} autoComplete="current-password" t={t} />
+                    )}
+                    <PasswordField label="Nouveau mot de passe" value={newPassword} onChange={setNewPassword} autoComplete="new-password" t={t} />
+                    <Button type="submit" loading={savingPassword}>
+                      {user?.has_password === false ? "Définir un mot de passe" : "Modifier le mot de passe"}
+                    </Button>
+                  </form>
+                </section>
+
+                <section
+                  aria-label="Suppression définitive du compte"
+                  className={cx("rounded-2xl border border-rose-200 p-5 sm:p-6", t.cardBg)}
+                >
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                      <h2 className="flex items-center gap-2 text-base font-semibold text-rose-700">
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                        Supprimer mon compte définitivement
+                      </h2>
+                      <p className={cx("mt-1.5 text-sm leading-relaxed", t.textMuted)}>
+                        Cette action est irréversible : votre profil public, vos annonces de produits et services, vos favoris, vos recherches enregistrées et vos adresses privées seront supprimés définitivement.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeletePassword("");
+                        setDeleteConfirmation("");
+                        setDeleteError(null);
+                        setDeleteModalOpen(true);
+                      }}
+                      className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 whitespace-nowrap"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      Supprimer le compte
+                    </button>
+                  </div>
+                </section>
+              </div>
             )}
           </div>
         </div>
       </div>
+
+      {deleteModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-account-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+        >
+          <div className={cx("w-full max-w-md rounded-2xl border p-6 shadow-2xl", t.cardBorder, t.cardBg)}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="delete-account-title" className="flex items-center gap-2 text-lg font-bold text-rose-700">
+                  <AlertTriangle className="h-5 w-5 shrink-0" />
+                  Confirmer la suppression
+                </h2>
+                <p className={cx("mt-1 text-sm", t.textMuted)}>
+                  Votre compte @{user?.username} et toutes vos annonces seront effacés définitivement.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Fermer"
+                onClick={() => setDeleteModalOpen(false)}
+                className={cx("rounded-lg p-1.5 transition hover:bg-zinc-100", t.textMuted)}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleDeleteAccountSubmit} className="mt-5 flex flex-col gap-4">
+              {deleteError && <Alert type="error">{deleteError}</Alert>}
+              {user?.has_password !== false ? (
+                <PasswordField
+                  label="Mot de passe actuel"
+                  value={deletePassword}
+                  onChange={setDeletePassword}
+                  autoComplete="current-password"
+                  required
+                  t={t}
+                />
+              ) : (
+                <TextField
+                  label="Tapez SUPPRIMER pour confirmer"
+                  value={deleteConfirmation}
+                  onChange={setDeleteConfirmation}
+                  placeholder="SUPPRIMER"
+                  required
+                  t={t}
+                />
+              )}
+
+              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setDeleteModalOpen(false)}
+                  disabled={deletingAccount}
+                  className={cx("rounded-xl border px-4 py-2.5 text-sm font-semibold transition", t.border, t.textPrimary)}
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={deletingAccount}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:opacity-60"
+                >
+                  {deletingAccount ? "Suppression…" : "Supprimer définitivement"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <SiteFooter t={t} />
     </div>

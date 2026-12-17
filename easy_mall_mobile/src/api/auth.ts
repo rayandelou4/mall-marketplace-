@@ -124,3 +124,14 @@ export async function fetchPublicProfileApi(username: string) {
     skipAuth: true,
   });
 }
+
+export async function deleteMyAccountApi(payload: {
+  password?: string;
+  confirmation?: string;
+  refresh?: string | null;
+}) {
+  return request<{ detail: string }>("/accounts/me/delete/", {
+    method: "POST",
+    body: payload,
+  });
+}

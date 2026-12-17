@@ -78,7 +78,7 @@ export default function CartPage() {
                             {variant && <p className={cx("text-xs", t.textMuted)}>{variant.label} · {Object.entries(variant.attributes || {}).map(([name, value]) => `${name}: ${value}`).join(" · ")}</p>}
                             {product.variants?.length > 0 && !variant && <p className="text-xs font-medium text-rose-600">Choisissez une variante depuis la fiche produit.</p>}
                             <p className={cx("text-xs", t.textMuted)}>
-                              {product.sale_method === "pickup" ? "Remise en main propre" : `Livraison${Number(product.shipping_cost) > 0 ? ` : ${formatPrice(product.shipping_cost, currency)}` : ""}`}
+                              {product.sale_method === "pickup" ? "Remise à la boutique" : `Livraison${Number(product.shipping_cost) > 0 ? ` : ${formatPrice(product.shipping_cost, currency)}` : ""}`}
                             </p>
                             {(variant?.stock_quantity ?? product.stock_quantity) != null && quantity > Number(variant?.stock_quantity ?? product.stock_quantity) && <p className="text-xs font-medium text-rose-600">Stock insuffisant : {variant?.stock_quantity ?? product.stock_quantity} disponible(s).</p>}
                           </div>

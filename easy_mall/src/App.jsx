@@ -75,6 +75,7 @@ const AdminStatsPage = lazyWithRetry(() => import("./pages/AdminStatsPage"));
 const AdminModerationPage = lazyWithRetry(() => import("./pages/AdminModerationPage"));
 const AdminDashboardPage = lazyWithRetry(() => import("./pages/AdminDashboardPage"));
 const ProfilePage = lazyWithRetry(() => import("./pages/ProfilePage"));
+const SellerCatalogPage = lazyWithRetry(() => import("./pages/SellerCatalogPage"));
 const SettingsPage = lazyWithRetry(() => import("./pages/SettingsPage"));
 const FavoritesPage = lazyWithRetry(() => import("./pages/FavoritesPage"));
 const NegotiationsPage = lazyWithRetry(() => import("./pages/NegotiationsPage"));
@@ -120,8 +121,12 @@ function AppRoutes() {
           <Route path="/statistiques" element={<AdminStatsPage />} />
           <Route path="/moderation" element={<AdminModerationPage />} />
           <Route path="/boutique/:username" element={<ProfilePage />} />
+          <Route path="/boutique/:username/catalogue" element={<SellerCatalogPage />} />
           <Route path="/vendeurs/:username" element={<ProfilePage />} />
+          <Route path="/vendeurs/:username/catalogue" element={<SellerCatalogPage />} />
           <Route path="/profil/:username" element={<ProfilePage />} />
+          <Route path="/profil/:username/catalogue" element={<SellerCatalogPage />} />
+          <Route path="/catalogue-vendeurs" element={<SellerCatalogPage />} />
           <Route path="/parametres" element={<SettingsPage />} />
           <Route path="/aide" element={<HelpPage />} />
           <Route path="/conditions" element={<TermsPage />} />

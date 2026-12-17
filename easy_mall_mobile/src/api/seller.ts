@@ -21,6 +21,9 @@ export interface ListingSuggestions {
   description: string;
   category_id?: string;
   condition?: string;
+  suggested_price?: number | null;
+  suggested_currency?: "USD" | "CDF";
+  price_rationale?: string;
   visual_attributes?: string[];
   keywords?: string[];
   quality_suggestions?: string[];
@@ -35,6 +38,8 @@ export async function requestListingSuggestions(
     title?: string;
     description?: string;
     category_id?: string | null;
+    currency?: string;
+    price?: string;
   }
 ) {
   return request<ListingSuggestions>("/seller-assistant/suggestions/", {

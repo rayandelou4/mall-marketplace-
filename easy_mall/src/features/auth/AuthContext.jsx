@@ -134,6 +134,18 @@ export function AuthProvider({ children }) {
       }
     });
 
+  const deleteAccount = (payload) =>
+    run(async () => {
+      const data = await apiRequest("/accounts/me/delete/", {
+        method: "POST",
+        body: { ...payload, refresh: getRefreshToken() },
+      });
+      clearTokens();
+      setUser(null);
+      setAuthNotice(data?.detail || "Votre compte a été supprimé définitivement.");
+      return data;
+    });
+
   const value = {
     user,
     isAuthenticated: Boolean(user),
@@ -155,6 +167,7 @@ export function AuthProvider({ children }) {
     resetPassword,
     confirmEmail,
     logout,
+    deleteAccount,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

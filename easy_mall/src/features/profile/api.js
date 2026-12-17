@@ -6,3 +6,6 @@ export const updateProfile = (payload) => apiRequest("/accounts/me/", { method: 
 
 export const changePassword = (payload) =>
   apiRequest("/accounts/password/change/", { method: "POST", body: payload });
+
+export const deleteMyAccount = (payload) =>
+  apiRequest("/accounts/me/delete/", { method: "POST", body: payload });

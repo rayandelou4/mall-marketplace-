@@ -23,7 +23,7 @@ import { cx } from "../../styles/theme";
 import { WORLD_COUNTRIES, getCountryAlpha2 } from "../../features/localization/countries";
 
 const MODES = [
-  ["pickup", "Remise en main propre"],
+  ["pickup", "Remise à la boutique"],
   ["in_city", "Livraison dans la ville"],
   ["in_area", "Livraison dans certaines zones"],
   ["in_province", "Livraison dans la province / région"],

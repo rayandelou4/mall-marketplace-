@@ -45,7 +45,7 @@ export const PRICE_UNIT_LABELS = {
 };
 
 export const DELIVERY_MODE_LABELS = {
-  pickup: "Remise en main propre",
+  pickup: "Remise à la boutique",
   in_city: "Livraison dans la ville",
   in_area: "Livraison dans certaines zones",
   in_province: "Livraison dans la province / région",
@@ -352,7 +352,7 @@ export function createStore() {
       comparison_identity_id: null,
       item_type: "product",
       title: "Montre chronographe acier brossé",
-      description: "Boîtier 40mm, bracelet acier inoxydable, verre saphir sans rayure. Remise en main propre possible à Gombe.",
+      description: "Boîtier 40mm, bracelet acier inoxydable, verre saphir sans rayure. Remise à la boutique possible à Gombe.",
       price: "195.00",
       currency: "USD",
       price_unit: "fixed",

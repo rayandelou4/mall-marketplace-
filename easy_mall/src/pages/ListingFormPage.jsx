@@ -349,6 +349,8 @@ export default function ListingFormPage() {
         title: form.title,
         description: form.description,
         category_id: form.category || null,
+        currency: form.currency,
+        price: form.price,
       });
       setAssistantSuggestions(suggestions);
     } catch (err) {
@@ -370,6 +372,14 @@ export default function ListingFormPage() {
     const validCondition = CONDITIONS.some((c) => c.value === assistantSuggestions.condition)
       ? assistantSuggestions.condition
       : form.condition;
+    const hasSuggestedPrice =
+      assistantSuggestions.suggested_price != null &&
+      Number(assistantSuggestions.suggested_price) > 0;
+    const nextCurrency =
+      assistantSuggestions.suggested_currency === "CDF" ||
+      assistantSuggestions.suggested_currency === "USD"
+        ? assistantSuggestions.suggested_currency
+        : form.currency;
 
     setForm((current) => ({
       ...current,
@@ -378,6 +388,8 @@ export default function ListingFormPage() {
       description: assistantSuggestions.description || current.description,
       category: validCat ? validCat.id : current.category,
       condition: nextType === "product" ? validCondition : "",
+      price: hasSuggestedPrice ? String(assistantSuggestions.suggested_price) : current.price,
+      currency: hasSuggestedPrice ? nextCurrency : current.currency,
       variants: nextType === "service" ? [] : current.variants,
     }));
     setAppliedBanner(true);
@@ -625,6 +637,42 @@ export default function ListingFormPage() {
                       </div>
                     )}
 
+                    {assistantSuggestions.suggested_price > 0 && (
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <div>
+                          <p className={t.textPrimary}>
+                            <span className={cx("font-medium", t.textMuted)}>Prix conseillé : </span>
+                            <span className="font-mono font-semibold">
+                              {assistantSuggestions.suggested_price}{" "}
+                              {assistantSuggestions.suggested_currency || "USD"}
+                            </span>
+                          </p>
+                          {assistantSuggestions.price_rationale && (
+                            <p className={cx("mt-0.5 text-xs", t.textMuted)}>
+                              {assistantSuggestions.price_rationale}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((current) => ({
+                              ...current,
+                              price: String(assistantSuggestions.suggested_price),
+                              currency:
+                                assistantSuggestions.suggested_currency === "CDF" ||
+                                assistantSuggestions.suggested_currency === "USD"
+                                  ? assistantSuggestions.suggested_currency
+                                  : current.currency,
+                            }))
+                          }
+                          className="text-xs font-semibold text-indigo-500 hover:underline"
+                        >
+                          Utiliser seul
+                        </button>
+                      </div>
+                    )}
+
                     {assistantSuggestions.quality_suggestions?.length > 0 && (
                       <p className={cx("text-xs", t.textMuted)}>
                         Conseils : {assistantSuggestions.quality_suggestions.join(" · ")}
@@ -816,7 +864,7 @@ export default function ListingFormPage() {
                       <div className={cx("grid grid-cols-2 gap-2 rounded-xl border p-1", t.border)}>
                         {[
                           ["delivery", "Livraison"],
-                          ["pickup", "Remise en main propre"],
+                          ["pickup", "Remise à la boutique"],
                         ].map(([value, label]) => (
                           <button
                             key={value}
