@@ -53,6 +53,14 @@ module.exports = ({ config }) => {
     },
     extra: {
       ...base.extra,
+      ...(process.env.EXPO_PUBLIC_EAS_PROJECT_ID
+        ? {
+            eas: {
+              ...(base.extra?.eas || {}),
+              projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID.trim(),
+            },
+          }
+        : {}),
       apiUrl:
         process.env.EXPO_PUBLIC_API_URL ||
         "https://ais-dev-mdeu2vcjvqa2z5dvsbb4hs-762273118549.europe-west1.run.app",

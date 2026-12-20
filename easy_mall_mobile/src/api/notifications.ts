@@ -1,5 +1,9 @@
 import { request } from "../lib/apiClient";
-import type { NotificationItem, NotificationPreferences } from "../types";
+import type {
+  NotificationItem,
+  NotificationPreferences,
+  PushTokenStatus,
+} from "../types";
 
 export async function fetchNotifications() {
   return request<NotificationItem[]>("/notifications/notifications/");
@@ -33,5 +37,36 @@ export async function updateNotificationPreferences(payload: Partial<Notificatio
   return request<NotificationPreferences>("/notifications/preferences/", {
     method: "PATCH",
     body: payload,
+  });
+}
+
+export async function fetchPushTokenStatus() {
+  return request<PushTokenStatus>("/notifications/push-tokens/status/");
+}
+
+export async function registerPushToken(payload: {
+  token: string;
+  platform: string;
+  device_name?: string;
+}) {
+  return request<PushTokenStatus & { detail: string }>("/notifications/push-tokens/", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function unregisterPushToken(token?: string | null) {
+  return request<PushTokenStatus & { removed: number }>("/notifications/push-tokens/", {
+    method: "DELETE",
+    body: token ? { token } : undefined,
+  });
+}
+
+export async function sendTestPushNotification() {
+  return request<{
+    detail: string;
+    delivery?: { sent?: number; failed?: number; removed?: number; skipped?: boolean; reason?: string };
+  }>("/notifications/push-tokens/test/", {
+    method: "POST",
   });
 }

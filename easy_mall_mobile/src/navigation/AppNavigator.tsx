@@ -1,8 +1,20 @@
-import React from "react";
+import React, { useCallback, useEffect, useRef } from "react";
 import { Ionicons } from "@expo/vector-icons";
+import * as Notifications from "expo-notifications";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
-import { DarkTheme, DefaultTheme, NavigationContainer } from "@react-navigation/native";
+import {
+  createNavigationContainerRef,
+  DarkTheme,
+  DefaultTheme,
+  NavigationContainer,
+} from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import { fetchConversations } from "../api/messaging";
+import { useAuth } from "../context/AuthContext";
+import {
+  configureAndroidNotificationChannels,
+  parseNotificationLink,
+} from "../lib/pushNotifications";
 import { useTheme } from "../theme/ThemeContext";
 import { AccountMenuScreen } from "../screens/AccountMenuScreen";
 import { AdminModerationScreen } from "../screens/AdminModerationScreen";
@@ -32,6 +44,7 @@ import type { MainTabParamList, RootStackParamList } from "./types";
 
 const Tab = createBottomTabNavigator<MainTabParamList>();
 const Stack = createNativeStackNavigator<RootStackParamList>();
+const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
 function MainTabs() {
   const { t } = useTheme();
@@ -93,6 +106,9 @@ function MainTabs() {
 
 export function AppNavigator() {
   const { theme, t } = useTheme();
+  const { isAuthenticated } = useAuth();
+  const handledResponseIdRef = useRef<string | null>(null);
+  const pendingResponseRef = useRef<Notifications.NotificationResponse | null>(null);
   const baseTheme = theme === "dark" ? DarkTheme : DefaultTheme;
   const navTheme = {
     ...baseTheme,
@@ -106,8 +122,92 @@ export function AppNavigator() {
     },
   };
 
+  const navigateFromNotification = useCallback(
+    async (response: Notifications.NotificationResponse | null) => {
+      if (!response) return;
+      if (!navigationRef.isReady()) {
+        pendingResponseRef.current = response;
+        return;
+      }
+      const responseId = response.notification.request.identifier;
+      if (handledResponseIdRef.current === responseId) return;
+      handledResponseIdRef.current = responseId;
+
+      const data = response.notification.request.content.data as { link_path?: string } | undefined;
+      const parsed = parseNotificationLink(data?.link_path);
+
+      if (!isAuthenticated && parsed.screen !== "ProductDetail") {
+        navigationRef.navigate("Auth", { initialTab: "login" });
+        return;
+      }
+
+      if (parsed.screen === "ProductDetail" && parsed.productId) {
+        navigationRef.navigate("ProductDetail", { productId: parsed.productId });
+      } else if (parsed.screen === "ChatThreadLookup" && parsed.conversationId) {
+        try {
+          const convs = await fetchConversations();
+          const match = convs.find((c) => c.id === parsed.conversationId);
+          if (match) {
+            navigationRef.navigate("ChatThread", {
+              conversationId: match.id,
+              otherUsername: match.other_username,
+              productTitle: match.product_title,
+              otherPhoneNumber: match.other_phone_number,
+            });
+            return;
+          }
+        } catch {
+          // Fall through to Messages tab
+        }
+        navigationRef.navigate("MainTabs");
+      } else if (parsed.screen === "MessagesTab") {
+        navigationRef.navigate("MainTabs");
+      } else if (parsed.screen === "Orders") {
+        navigationRef.navigate("Orders");
+      } else if (parsed.screen === "SellerDashboard") {
+        navigationRef.navigate("SellerDashboard", { initialSection: parsed.initialSection });
+      } else if (parsed.screen === "Negotiations") {
+        navigationRef.navigate("Negotiations");
+      } else if (parsed.screen === "Disputes") {
+        navigationRef.navigate("Disputes");
+      } else if (parsed.screen === "Settings") {
+        navigationRef.navigate("Settings");
+      } else {
+        navigationRef.navigate("Notifications");
+      }
+    },
+    [isAuthenticated]
+  );
+
+  useEffect(() => {
+    configureAndroidNotificationChannels().catch(() => {});
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      navigateFromNotification(response).catch(() => {});
+    });
+    Notifications.getLastNotificationResponseAsync()
+      .then((initialResponse) => {
+        if (initialResponse) {
+          navigateFromNotification(initialResponse).catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      sub.remove();
+    };
+  }, [navigateFromNotification]);
+
   return (
-    <NavigationContainer theme={navTheme}>
+    <NavigationContainer
+      ref={navigationRef}
+      theme={navTheme}
+      onReady={() => {
+        if (pendingResponseRef.current) {
+          const queued = pendingResponseRef.current;
+          pendingResponseRef.current = null;
+          navigateFromNotification(queued).catch(() => {});
+        }
+      }}
+    >
       <Stack.Navigator
         screenOptions={{
           headerStyle: { backgroundColor: t.headerBg },

@@ -28,8 +28,15 @@ Un fichier `.env` est prêt avec l'URL du backend et Cloudinary :
 - `EXPO_PUBLIC_GOOGLE_CLIENT_ID` (Web)
 - `EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID` (Package `cd.mall.mobile`)
 - `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` (Bundle ID `cd.mall.mobile`)
+- `EXPO_PUBLIC_EAS_PROJECT_ID` (optionnel : requis pour les jetons Expo Push sur les builds EAS/natifs)
 
 > Ces identifiants Google peuvent aussi être renseignés uniquement côté serveur (`GOOGLE_CLIENT_ID`, `GOOGLE_ANDROID_CLIENT_ID`, `GOOGLE_IOS_CLIENT_ID`) : l'application les récupère automatiquement au démarrage. Pour iOS natif, renseigner aussi `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` dans `.env` permet à `app.config.js` d'enregistrer automatiquement le schéma inversé Google dans `CFBundleURLTypes`.
+
+## Notifications push (Android & iOS)
+
+L'application utilise `expo-notifications` avec les canaux Android (`messages`, `orders`, `alerts`, `default`) et enregistre automatiquement le jeton push après connexion auprès du serveur Mall.
+- Pour tester la réception réelle des notifications push, utilisez un **téléphone physique** avec un Development Build EAS (`npx eas build --profile development`).
+- Côté serveur, la variable optionnelle `EXPO_ACCESS_TOKEN` peut être renseignée si la sécurité avancée Expo Push est activée sur votre compte Expo.
 
 ## Modifier le serveur backend à chaud
 

@@ -452,6 +452,21 @@ export interface NotificationItem {
 export interface NotificationPreferences {
   price_drop_alerts: boolean;
   saved_search_alerts: boolean;
+  push_enabled?: boolean;
+  push_messages?: boolean;
+  push_orders?: boolean;
+  push_negotiations?: boolean;
+}
+
+export interface PushTokenStatus {
+  push_enabled: boolean;
+  registered_count: number;
+  devices: Array<{
+    platform: string;
+    device_name: string;
+    token_preview: string;
+    updated_at: string;
+  }>;
 }
 
 export interface DisputeMessage {

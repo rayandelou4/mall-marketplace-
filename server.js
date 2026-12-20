@@ -59,6 +59,14 @@ import {
   syncNegotiationExpiration,
 } from "./server/serializers.js";
 import { createAdminRouter, createRateLimiter } from "./server/adminRoutes.js";
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  dispatchPushForNotification,
+  getUserPushStatus,
+  registerUserPushToken,
+  removeAllTokensForUser,
+  removeUserPushToken,
+} from "./server/push.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -149,13 +157,18 @@ function createNotification(userId, notificationType, title, body = "", linkPath
     created_at: new Date().toISOString(),
   };
   store.notifications.unshift(note);
+
+  const prefs = getNotificationPreferences(userId);
+  const unreadCount = store.notifications.filter((n) => n.user_id === userId && !n.is_read).length;
+  dispatchPushForNotification(store, note, prefs, unreadCount).catch(() => {});
+
   return note;
 }
 
 function getNotificationPreferences(userId) {
   let prefs = store.notificationPreferences.get(userId);
   if (!prefs) {
-    prefs = { price_drop_alerts: true, saved_search_alerts: true };
+    prefs = { ...DEFAULT_NOTIFICATION_PREFERENCES };
     store.notificationPreferences.set(userId, prefs);
   }
   return prefs;
@@ -338,6 +351,12 @@ const signupAvatarRateLimiter = createRateLimiter({
   keyPrefix: "signup_avatar_upload",
   windowMs: 10 * 60_000,
   max: 15,
+});
+
+const pushTestRateLimiter = createRateLimiter({
+  keyPrefix: "push_test",
+  windowMs: 5 * 60_000,
+  max: 10,
 });
 
 // --- Media fallback upload / serving ---
@@ -984,6 +1003,7 @@ function handleDeleteMyAccount(req, res) {
   store.sellerLocations.delete(uid);
   store.locationPreferences.delete(uid);
   store.notificationPreferences.delete(uid);
+  removeAllTokensForUser(store, uid);
   store.loyaltyAccounts.delete(uid);
   store.hiddenOrderIds.delete(uid);
   store.hiddenSaleIds.delete(uid);
@@ -3278,9 +3298,81 @@ api.get("/notifications/preferences/", requireAuth, (req, res) => {
 
 api.patch("/notifications/preferences/", requireAuth, (req, res) => {
   const cur = getNotificationPreferences(req.user.id);
-  const updated = { ...cur, ...req.body };
+  const allowedKeys = Object.keys(DEFAULT_NOTIFICATION_PREFERENCES);
+  const updated = { ...cur };
+  for (const key of allowedKeys) {
+    if (typeof req.body?.[key] === "boolean") {
+      updated[key] = req.body[key];
+    }
+  }
   store.notificationPreferences.set(req.user.id, updated);
   return res.json(updated);
+});
+
+api.get("/notifications/push-tokens/status/", requireAuth, (req, res) => {
+  const prefs = getNotificationPreferences(req.user.id);
+  return res.json(getUserPushStatus(store, req.user.id, prefs));
+});
+
+api.post("/notifications/push-tokens/", requireAuth, (req, res) => {
+  const result = registerUserPushToken(store, req.user.id, {
+    token: req.body?.token,
+    platform: req.body?.platform,
+    device_name: req.body?.device_name,
+  });
+  if (!result.ok) {
+    return res.status(400).json({ detail: result.error });
+  }
+  const prefs = getNotificationPreferences(req.user.id);
+  return res.status(201).json({
+    detail: "Appareil enregistré pour les notifications push.",
+    ...getUserPushStatus(store, req.user.id, prefs),
+  });
+});
+
+api.delete("/notifications/push-tokens/", requireAuth, (req, res) => {
+  const token = req.body?.token || req.query?.token || "";
+  const removed = removeUserPushToken(store, req.user.id, token);
+  const prefs = getNotificationPreferences(req.user.id);
+  return res.json({
+    removed,
+    ...getUserPushStatus(store, req.user.id, prefs),
+  });
+});
+
+api.post("/notifications/push-tokens/test/", requireAuth, pushTestRateLimiter, async (req, res) => {
+  const prefs = getNotificationPreferences(req.user.id);
+  const entries = store.pushTokens.get(req.user.id) || [];
+  if (!entries.length) {
+    return res.status(400).json({
+      detail: "Aucun appareil enregistré pour recevoir des notifications push.",
+    });
+  }
+  const note = {
+    id: createUuid(),
+    user_id: req.user.id,
+    notification_type: "account_security",
+    title: "Test Mall Push",
+    body: "Les notifications push fonctionnent correctement sur cet appareil.",
+    link_path: "/notifications",
+    is_read: false,
+    created_at: new Date().toISOString(),
+  };
+  store.notifications.unshift(note);
+  const unreadCount = store.notifications.filter((n) => n.user_id === req.user.id && !n.is_read).length;
+  const delivery = await dispatchPushForNotification(
+    store,
+    note,
+    { ...prefs, push_enabled: true },
+    unreadCount
+  );
+  return res.json({
+    detail:
+      delivery?.sent > 0
+        ? "Notification de test envoyée à votre appareil."
+        : "Notification ajoutée à votre centre d'alertes (vérifiez la connexion Expo Push sur un appareil physique).",
+    delivery,
+  });
 });
 
 // --- Moderation ---

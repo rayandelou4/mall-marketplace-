@@ -16,6 +16,10 @@ import {
   initApiClient,
   setSessionTokens,
 } from "../lib/apiClient";
+import {
+  registerDeviceForPushNotifications,
+  unregisterDevicePushToken,
+} from "../lib/pushNotifications";
 import { useTheme } from "../theme/ThemeContext";
 import type { User } from "../types";
 
@@ -72,6 +76,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!user?.id) return;
+    registerDeviceForPushNotifications().catch(() => {});
+  }, [user?.id]);
+
   async function login(identifier: string, password: string): Promise<User> {
     const data = await loginApi({ identifier, password });
     await setSessionTokens({ access: data.access, refresh: data.refresh });
@@ -123,6 +132,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   async function logout() {
     const refresh = getRefreshToken();
+    await unregisterDevicePushToken();
     try {
       await logoutApi(refresh);
     } catch {
@@ -134,6 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function deleteAccount(payload: { password?: string; confirmation?: string }) {
+    await unregisterDevicePushToken();
     const res = await deleteMyAccountApi({ ...payload, refresh: getRefreshToken() });
     await clearSessionTokens();
     setUser(null);

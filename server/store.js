@@ -659,6 +659,7 @@ export function createStore() {
     messages: [],
     notifications: [],
     notificationPreferences: new Map(),
+    pushTokens: new Map(), // userId -> Array<{ token, platform, device_name, updated_at }>
     productReports: [],
     messageReports: [],
     disputes: [],

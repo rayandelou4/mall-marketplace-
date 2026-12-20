@@ -876,6 +876,21 @@ export function SettingsScreen() {
             />
           </View>
 
+          {isAuthenticated ? (
+            <View style={[styles.card, { backgroundColor: t.cardBg, borderColor: t.border }]}>
+              <Text style={[styles.title, { color: t.textPrimary }]}>Notifications push</Text>
+              <Text style={{ color: t.textMuted, fontSize: 13, marginBottom: 12, lineHeight: 19 }}>
+                Activez les alertes mobiles pour recevoir vos nouveaux messages, commandes, livraisons et négociations en temps réel.
+              </Text>
+              <PrimaryButton
+                title="Gérer les notifications push"
+                variant="outline"
+                small
+                onPress={() => navigation.navigate("Notifications")}
+              />
+            </View>
+          ) : null}
+
           <View style={[styles.card, { backgroundColor: t.cardBg, borderColor: t.border }]}>
             <Text style={[styles.title, { color: t.textPrimary }]}>Serveur Backend API</Text>
             <InputField
