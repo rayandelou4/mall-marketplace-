@@ -113,6 +113,17 @@ export function AuthProvider({ children }) {
       }
     });
 
+  const loginWithGoogle = ({ id_token, access_token }) =>
+    run(async () => {
+      const data = await apiRequest("/accounts/google/", {
+        method: "POST",
+        body: { id_token, access_token },
+      });
+      setTokens({ access: data.access, refresh: data.refresh });
+      setUser(data.user);
+      return data;
+    });
+
   const logout = () =>
     run(async () => {
       try {
@@ -121,6 +132,18 @@ export function AuthProvider({ children }) {
         clearTokens();
         setUser(null);
       }
+    });
+
+  const deleteAccount = (payload) =>
+    run(async () => {
+      const data = await apiRequest("/accounts/me/delete/", {
+        method: "POST",
+        body: { ...payload, refresh: getRefreshToken() },
+      });
+      clearTokens();
+      setUser(null);
+      setAuthNotice(data?.detail || "Votre compte a été supprimé définitivement.");
+      return data;
     });
 
   const value = {
@@ -136,6 +159,7 @@ export function AuthProvider({ children }) {
     },
     updateUser: (patch) => setUser((u) => (u ? { ...u, ...patch } : u)),
     login,
+    loginWithGoogle,
     register,
     resendEmailVerification,
     forgotPassword,
@@ -143,6 +167,7 @@ export function AuthProvider({ children }) {
     resetPassword,
     confirmEmail,
     logout,
+    deleteAccount,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -4,6 +4,7 @@ import {
   Image,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
   View,
@@ -13,6 +14,7 @@ import { useNavigation, useRoute, type RouteProp } from "@react-navigation/nativ
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import {
   confirmPasswordResetApi,
+  fetchAuthConfigApi,
   requestPasswordResetApi,
   verifyPasswordResetApi,
 } from "../api/auth";
@@ -23,8 +25,10 @@ import {
   PrimaryButton,
   SectionHeader,
 } from "../components/FormControls";
+import { GoogleSignInButton, type GoogleAuthCredentials } from "../components/GoogleSignInButton";
 import { useAuth } from "../context/AuthContext";
-import { uploadImageAsset } from "../lib/cloudinary";
+import { optimizedImageUrl, uploadImageAsset } from "../lib/cloudinary";
+import { SHOP_CATEGORIES, SHOP_PREPARATION_TIMES } from "../lib/shopConstants";
 import { useTheme } from "../theme/ThemeContext";
 import type { RootStackParamList } from "../navigation/types";
 
@@ -39,7 +43,7 @@ const DEMO_ACCOUNTS = [
 
 export function AuthScreen() {
   const { t } = useTheme();
-  const { login, register, verifyEmail, resendVerification } = useAuth();
+  const { login, loginWithGoogle, register, verifyEmail, resendVerification } = useAuth();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<RootStackParamList, "Auth">>();
 
@@ -62,7 +66,16 @@ export function AuthScreen() {
   const [city, setCity] = useState("Kinshasa");
   const [sellerType, setSellerType] = useState<"individual" | "professional">("individual");
   const [shopName, setShopName] = useState("");
+  const [shopCategory, setShopCategory] = useState("");
+  const [shopAddress, setShopAddress] = useState("");
+  const [shopDescription, setShopDescription] = useState("");
+  const [shopLogoUrl, setShopLogoUrl] = useState("");
+  const [profileHours, setProfileHours] = useState("");
+  const [preparationTime, setPreparationTime] = useState("");
+  const [reusePhoneForShop, setReusePhoneForShop] = useState(true);
   const [avatarUrl, setAvatarUrl] = useState("");
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [pendingPassword, setPendingPassword] = useState("");
 
   // Verify Email
@@ -75,6 +88,25 @@ export function AuthScreen() {
   const [resetEmail, setResetEmail] = useState("");
   const [resetCode, setResetCode] = useState("");
   const [newResetPassword, setNewResetPassword] = useState("");
+  const [realEmailEnabled, setRealEmailEnabled] = useState(false);
+  const [googleConfig, setGoogleConfig] = useState({
+    webClientId: process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID || "",
+    iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || "",
+    androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID || "",
+  });
+
+  useEffect(() => {
+    fetchAuthConfigApi()
+      .then((cfg) => {
+        setRealEmailEnabled(Boolean(cfg?.real_email_enabled));
+        setGoogleConfig((prev) => ({
+          webClientId: cfg?.google_client_id || prev.webClientId,
+          iosClientId: cfg?.google_ios_client_id || prev.iosClientId,
+          androidClientId: cfg?.google_android_client_id || prev.androidClientId,
+        }));
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (cooldown <= 0) return undefined;
@@ -92,11 +124,57 @@ export function AuthScreen() {
       base64: true,
     });
     if (res.canceled || !res.assets[0]) return;
+    setUploadingAvatar(true);
+    setError(null);
     try {
-      const url = await uploadImageAsset(res.assets[0]);
+      const url = await uploadImageAsset(res.assets[0], { purpose: "signup_avatar" });
       setAvatarUrl(url);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload photo impossible.");
+    } finally {
+      setUploadingAvatar(false);
+    }
+  }
+
+  async function handlePickShopLogo() {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) return;
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsEditing: true,
+      quality: 0.75,
+      base64: true,
+    });
+    if (res.canceled || !res.assets[0]) return;
+    setUploadingLogo(true);
+    setError(null);
+    try {
+      const url = await uploadImageAsset(res.assets[0], { purpose: "signup_avatar" });
+      setShopLogoUrl(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Upload du logo impossible.");
+    } finally {
+      setUploadingLogo(false);
+    }
+  }
+
+  async function handleGoogleCredential(payload: GoogleAuthCredentials) {
+    setError(null);
+    setInfo(null);
+    setLoading(true);
+    try {
+      const data = await loginWithGoogle(payload);
+      if (data?.is_new_user) {
+        navigation.replace("SignupAddress");
+      } else if (navigation.canGoBack()) {
+        navigation.goBack();
+      } else {
+        navigation.navigate("MainTabs");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Connexion Google impossible.");
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -123,6 +201,15 @@ export function AuthScreen() {
   async function handleRegister() {
     setError(null);
     setInfo(null);
+    const phoneDigits = phone.replace(/\D/g, "");
+    if (phoneDigits.length < 6) {
+      setError("Veuillez saisir un numéro de téléphone valide.");
+      return;
+    }
+    if (sellerType === "professional" && !shopName.trim()) {
+      setError("Veuillez indiquer le nom commercial de votre boutique.");
+      return;
+    }
     setLoading(true);
     try {
       await register({
@@ -134,12 +221,28 @@ export function AuthScreen() {
         phone_number: phone.trim(),
         city: city.trim(),
         seller_type: sellerType,
-        shop_name: sellerType === "professional" ? shopName.trim() : "",
         avatar_url: avatarUrl,
+        show_phone_on_listings: sellerType === "professional" && reusePhoneForShop,
+        ...(sellerType === "professional"
+          ? {
+              shop_name: shopName.trim(),
+              shop_category: shopCategory,
+              shop_address: shopAddress.trim(),
+              shop_description: shopDescription.trim(),
+              shop_logo_url: shopLogoUrl,
+              profile_hours: profileHours.trim(),
+              shop_whatsapp: reusePhoneForShop ? phone.trim() : "",
+              shop_policies: preparationTime ? { preparation_time: preparationTime } : undefined,
+            }
+          : { shop_name: "" }),
       });
       setVerifyEmailAddr(regEmail.trim());
       setPendingPassword(regPassword);
-      setInfo("Compte créé ! Saisissez le code reçu (ou 123456 en démo).");
+      setInfo(
+        realEmailEnabled
+          ? "Compte créé ! Saisissez le code à 6 chiffres reçu par e-mail."
+          : "Compte créé ! Saisissez le code reçu (ou 123456 en démo)."
+      );
       setTab("verify");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Inscription impossible.");
@@ -175,7 +278,11 @@ export function AuthScreen() {
       if (forgotStep === 1) {
         await requestPasswordResetApi(resetEmail.trim());
         setForgotStep(2);
-        setInfo("Code envoyé (utilisez 123456 en mode démo).");
+        setInfo(
+          realEmailEnabled
+            ? "Un code de réinitialisation a été envoyé à votre adresse e-mail."
+            : "Code envoyé (utilisez 123456 en mode démo)."
+        );
       } else if (forgotStep === 2) {
         await verifyPasswordResetApi(resetEmail.trim(), resetCode.trim());
         setForgotStep(3);
@@ -259,6 +366,15 @@ export function AuthScreen() {
             />
             <PrimaryButton title="Se connecter" loading={loading} onPress={handleLogin} />
 
+            <GoogleSignInButton
+              webClientId={googleConfig.webClientId}
+              iosClientId={googleConfig.iosClientId}
+              androidClientId={googleConfig.androidClientId}
+              loading={loading}
+              onCredential={handleGoogleCredential}
+              onError={setError}
+            />
+
             <Text style={[styles.demoLabel, { color: t.textMuted }]}>
               Remplissage rapide (comptes démo · mot de passe MallDemo2026!) :
             </Text>
@@ -283,16 +399,18 @@ export function AuthScreen() {
 
         {tab === "register" ? (
           <>
-            <TouchableOpacity onPress={handlePickAvatar} style={styles.avatarRow}>
+            <TouchableOpacity onPress={handlePickAvatar} disabled={uploadingAvatar} style={styles.avatarRow}>
               {avatarUrl ? (
-                <Image source={{ uri: avatarUrl }} style={styles.avatarImg} />
+                <Image source={{ uri: optimizedImageUrl(avatarUrl, 200) || avatarUrl }} style={styles.avatarImg} />
               ) : (
                 <View style={[styles.avatarPlaceholder, { backgroundColor: t.cardAltBg, borderColor: t.border }]}>
-                  <Text style={{ color: t.accent, fontWeight: "700", fontSize: 12 }}>+ Photo</Text>
+                  <Text style={{ color: t.accent, fontWeight: "700", fontSize: 12 }}>
+                    {uploadingAvatar ? "..." : "+ Photo"}
+                  </Text>
                 </View>
               )}
               <Text style={{ color: t.textSecondary, fontSize: 13 }}>
-                Photo de profil (facultatif)
+                {uploadingAvatar ? "Téléchargement de la photo…" : "Photo de profil (facultatif)"}
               </Text>
             </TouchableOpacity>
 
@@ -307,27 +425,159 @@ export function AuthScreen() {
                 <InputField label="Nom" value={lastName} onChangeText={setLastName} />
               </View>
             </View>
-            <InputField label="Téléphone" value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="+243..." />
+            <InputField
+              label="Téléphone principal"
+              value={phone}
+              onChangeText={setPhone}
+              keyboardType="phone-pad"
+              placeholder="+243 812 345 678"
+              helperText="Saisi une seule fois : utilisé pour vos livraisons et votre contact."
+              required
+            />
             <InputField label="Ville" value={city} onChangeText={setCity} />
-            <Text style={{ fontSize: 13, fontWeight: "600", color: t.textPrimary, marginBottom: 6 }}>
+            <Text style={{ fontSize: 13, fontWeight: "600", color: t.textPrimary, marginBottom: 8 }}>
               Type de compte
             </Text>
-            <ChipSelector
-              value={sellerType}
-              onChange={setSellerType}
-              options={[
-                { value: "individual", label: "Particulier" },
-                { value: "professional", label: "Commerçant Pro" },
-              ]}
-            />
+            <View style={{ flexDirection: "row", gap: 10, marginBottom: 10 }}>
+              {[
+                {
+                  value: "individual" as const,
+                  title: "Particulier",
+                  desc: "Simple et rapide pour vendre ou acheter",
+                },
+                {
+                  value: "professional" as const,
+                  title: "Boutique pro",
+                  desc: "Vitrine, logo, horaires, adresse & garanties",
+                },
+              ].map((opt) => {
+                const active = sellerType === opt.value;
+                return (
+                  <TouchableOpacity
+                    key={opt.value}
+                    onPress={() => setSellerType(opt.value)}
+                    style={[
+                      styles.accountTypeCard,
+                      {
+                        borderColor: active ? t.accent : t.border,
+                        backgroundColor: active ? t.accentSoft : t.cardAltBg,
+                      },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 13.5, fontWeight: "800", color: t.textPrimary }}>
+                      {opt.title}
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: t.textMuted, marginTop: 3 }}>
+                      {opt.desc}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
             {sellerType === "professional" ? (
-              <View style={{ marginTop: 10 }}>
-                <InputField label="Nom de la boutique" value={shopName} onChangeText={setShopName} />
+              <View style={[styles.shopBox, { borderColor: t.border, backgroundColor: t.pageBg }]}>
+                <Text style={{ fontSize: 13.5, fontWeight: "800", color: t.textPrimary, marginBottom: 10 }}>
+                  Configuration de votre boutique
+                </Text>
+
+                <TouchableOpacity onPress={handlePickShopLogo} disabled={uploadingLogo} style={styles.avatarRow}>
+                  {shopLogoUrl ? (
+                    <Image
+                      source={{ uri: optimizedImageUrl(shopLogoUrl, 200) || shopLogoUrl }}
+                      style={styles.avatarImg}
+                    />
+                  ) : (
+                    <View style={[styles.avatarPlaceholder, { backgroundColor: t.cardAltBg, borderColor: t.border }]}>
+                      <Text style={{ color: t.accent, fontWeight: "700", fontSize: 11 }}>
+                        {uploadingLogo ? "..." : "+ Logo"}
+                      </Text>
+                    </View>
+                  )}
+                  <Text style={{ color: t.textSecondary, fontSize: 12.5, flex: 1 }}>
+                    {uploadingLogo ? "Téléchargement du logo…" : "Logo commercial de la boutique (facultatif)"}
+                  </Text>
+                </TouchableOpacity>
+
+                <InputField
+                  label="Nom commercial de la boutique"
+                  value={shopName}
+                  onChangeText={setShopName}
+                  placeholder="Ex. Maison Kinshasa Mode"
+                  required
+                />
+
+                <Text style={{ fontSize: 12.5, fontWeight: "600", color: t.textPrimary, marginBottom: 6 }}>
+                  Secteur / Spécialité
+                </Text>
+                <View style={{ marginBottom: 12 }}>
+                  <ChipSelector
+                    value={shopCategory}
+                    onChange={setShopCategory}
+                    options={SHOP_CATEGORIES.map((c) => ({ value: c, label: c }))}
+                  />
+                </View>
+
+                <Text style={{ fontSize: 12.5, fontWeight: "600", color: t.textPrimary, marginBottom: 6 }}>
+                  Délai de préparation habituel
+                </Text>
+                <View style={{ marginBottom: 12 }}>
+                  <ChipSelector
+                    value={preparationTime}
+                    onChange={setPreparationTime}
+                    options={SHOP_PREPARATION_TIMES.map((p) => ({ value: p, label: p }))}
+                  />
+                </View>
+
+                <InputField
+                  label="Adresse du point de vente / retrait"
+                  value={shopAddress}
+                  onChangeText={setShopAddress}
+                  placeholder="Ex. Galerie du 30 Juin, Gombe"
+                />
+                <InputField
+                  label="Horaires d'ouverture"
+                  value={profileHours}
+                  onChangeText={setProfileHours}
+                  placeholder="Ex. Lun–Sam · 8h30–18h"
+                />
+                <InputField
+                  label="Présentation de la boutique"
+                  value={shopDescription}
+                  onChangeText={setShopDescription}
+                  placeholder="Ce que vous proposez, vos garanties..."
+                  multiline
+                />
+
+                <View style={styles.switchRow}>
+                  <Text style={{ color: t.textPrimary, fontSize: 12.5, fontWeight: "600", flex: 1 }}>
+                    Utiliser mon téléphone principal comme contact WhatsApp de la boutique
+                  </Text>
+                  <Switch
+                    value={reusePhoneForShop}
+                    onValueChange={setReusePhoneForShop}
+                    trackColor={{ true: t.accent, false: t.borderStrong }}
+                  />
+                </View>
               </View>
             ) : null}
+
             <View style={{ marginTop: 14 }}>
-              <PrimaryButton title="Créer mon compte" loading={loading} onPress={handleRegister} />
+              <PrimaryButton
+                title="Créer mon compte"
+                loading={loading || uploadingAvatar || uploadingLogo}
+                disabled={uploadingAvatar || uploadingLogo}
+                onPress={handleRegister}
+              />
             </View>
+            <GoogleSignInButton
+              webClientId={googleConfig.webClientId}
+              iosClientId={googleConfig.iosClientId}
+              androidClientId={googleConfig.androidClientId}
+              loading={loading}
+              onCredential={handleGoogleCredential}
+              onError={setError}
+            />
           </>
         ) : null}
 
@@ -342,7 +592,7 @@ export function AuthScreen() {
               required
             />
             <InputField
-              label="Code à 6 chiffres (démo: 123456)"
+              label={realEmailEnabled ? "Code à 6 chiffres" : "Code à 6 chiffres (démo: 123456)"}
               value={verifyCode}
               onChangeText={setVerifyCode}
               keyboardType="numeric"
@@ -378,7 +628,7 @@ export function AuthScreen() {
             ) : null}
             {forgotStep === 2 ? (
               <InputField
-                label="Code de réinitialisation (démo: 123456)"
+                label={realEmailEnabled ? "Code de réinitialisation" : "Code de réinitialisation (démo: 123456)"}
                 value={resetCode}
                 onChangeText={setResetCode}
                 keyboardType="numeric"
@@ -450,5 +700,23 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
+  },
+  accountTypeCard: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+  },
+  shopBox: {
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 12,
+    marginTop: 4,
+  },
+  switchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingTop: 6,
   },
 });

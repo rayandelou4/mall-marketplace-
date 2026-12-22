@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { CONDITION_LABELS, PRICE_UNIT_LABELS } from "./store.js";
 import { getPublicLocationDisplay } from "./auth.js";
 
@@ -95,6 +96,13 @@ export function serializeProductList(store, product) {
     comparison_offer_count: stats.offerCount,
     comparison_seller_count: stats.sellerCount,
     comparison_lowest_price: stats.lowestPrice,
+    is_negotiable: (product.item_type || "product") === "product" && product.is_negotiable !== false,
+    min_allowed_offer:
+      (product.item_type || "product") === "product" && product.is_negotiable !== false
+        ? Number(product.price) > 1
+          ? Number((Number(product.price) * 0.6).toFixed(2))
+          : 0.01
+        : null,
     status: product.status,
     moderation_status: product.moderation_status,
     created_at: product.created_at,
@@ -104,6 +112,7 @@ export function serializeProductList(store, product) {
 export function serializeProductDetail(store, product, viewer) {
   const base = serializeProductList(store, product);
   const seller = store.users.find((u) => u.id === product.seller_id);
+  const isOwnerOrStaff = Boolean(viewer && (viewer.id === product.seller_id || viewer.is_staff));
   return {
     ...base,
     description: product.description || "",
@@ -114,6 +123,12 @@ export function serializeProductDetail(store, product, viewer) {
     seller_phone_number:
       viewer && seller?.show_phone_on_listings ? seller.phone_number || null : null,
     seller_total_sales: seller?.total_sales ?? 0,
+    ...(isOwnerOrStaff
+      ? {
+          min_offer_price: product.min_offer_price ?? null,
+          auto_accept_price: product.auto_accept_price ?? null,
+        }
+      : {}),
     updated_at: product.updated_at,
   };
 }
@@ -181,9 +196,19 @@ export function computeCheckoutQuote(store, user, rawItems = [], pointsToRedeem 
   const quotedItems = rawItems.map((raw) => {
     const product = store.products.find((p) => p.id === raw.product_id);
     const variant = product?.variants?.find((v) => v.id === raw.variant_id) || null;
-    const negotiation = raw.negotiation_id
-      ? store.negotiations.find((n) => n.id === raw.negotiation_id && n.status === "accepted")
+    const rawNeg = raw.negotiation_id
+      ? store.negotiations.find((n) => n.id === raw.negotiation_id)
       : null;
+    if (rawNeg) syncNegotiationExpiration(rawNeg);
+    const negotiation =
+      rawNeg &&
+      rawNeg.status === "accepted" &&
+      rawNeg.buyer_id === user.id &&
+      rawNeg.product_id === raw.product_id &&
+      (rawNeg.variant_id || null) === (variant?.id || null) &&
+      (!rawNeg.reserved_until || new Date(rawNeg.reserved_until).getTime() >= now)
+        ? rawNeg
+        : null;
 
     const quantity = Math.max(1, Number(raw.quantity) || 1);
     const baseUnitPrice = negotiation ? Number(negotiation.accepted_price) : Number(product?.price ?? raw.unit_price ?? 0);
@@ -292,6 +317,10 @@ export function serializeMessage(store, msg) {
     content: msg.is_deleted_for_all ? "Ce message a été supprimé" : msg.content || "",
     image_url: msg.is_deleted_for_all ? null : msg.image_url || null,
     voice_url: msg.is_deleted_for_all ? null : msg.voice_url || null,
+    document_url: msg.is_deleted_for_all ? null : msg.document_url || null,
+    document_name: msg.is_deleted_for_all ? null : msg.document_name || null,
+    document_mime: msg.is_deleted_for_all ? null : msg.document_mime || null,
+    document_size: msg.is_deleted_for_all ? null : msg.document_size ?? null,
     location_lat: msg.is_deleted_for_all ? null : msg.location_lat ?? null,
     location_lng: msg.is_deleted_for_all ? null : msg.location_lng ?? null,
     is_read: Boolean(msg.is_read),
@@ -302,7 +331,11 @@ export function serializeMessage(store, msg) {
     reply_to_content: replyTarget
       ? replyTarget.is_deleted_for_all
         ? "Ce message a été supprimé"
-        : replyTarget.content || (replyTarget.voice_url ? "Message vocal" : "Pièce jointe")
+        : replyTarget.content
+          || (replyTarget.document_name ? `Document : ${replyTarget.document_name}` : "")
+          || (replyTarget.image_url ? "Image" : "")
+          || (replyTarget.voice_url ? "Message vocal" : "")
+          || "Pièce jointe"
       : null,
     created_at: msg.created_at,
   };
@@ -336,7 +369,10 @@ export function serializeConversation(store, conv, currentUser) {
       ? {
           content: lastMsg.is_deleted_for_all
             ? "Ce message a été supprimé"
-            : lastMsg.content || (lastMsg.voice_url ? "Message vocal" : "Message"),
+            : lastMsg.content
+              || (lastMsg.document_name ? `Document : ${lastMsg.document_name}` : "")
+              || (lastMsg.image_url ? "Photo" : "")
+              || (lastMsg.voice_url ? "Message vocal" : "Message"),
           created_at: lastMsg.created_at,
           sender_username: store.users.find((u) => u.id === lastMsg.sender_id)?.username || "",
         }
@@ -346,20 +382,89 @@ export function serializeConversation(store, conv, currentUser) {
   };
 }
 
+export function syncNegotiationExpiration(neg) {
+  if (!neg) return neg;
+  const nowMs = Date.now();
+  if (neg.status === "open" && neg.expires_at && new Date(neg.expires_at).getTime() < nowMs) {
+    neg.status = "expired";
+    neg.events = neg.events || [];
+    neg.events.push({
+      id: crypto.randomUUID(),
+      kind: "expired",
+      actor_username: "Système",
+      amount: null,
+      note: "Délai de réponse de 48 h dépassé.",
+      created_at: new Date().toISOString(),
+    });
+  } else if (
+    neg.status === "accepted" &&
+    neg.reserved_until &&
+    new Date(neg.reserved_until).getTime() < nowMs
+  ) {
+    neg.status = "expired";
+    neg.events = neg.events || [];
+    neg.events.push({
+      id: crypto.randomUUID(),
+      kind: "expired",
+      actor_username: "Système",
+      amount: null,
+      note: "Réservation de 24 h expirée sans commande finalisée.",
+      created_at: new Date().toISOString(),
+    });
+  }
+  return neg;
+}
+
 export function serializeNegotiation(store, neg) {
+  syncNegotiationExpiration(neg);
   const product = store.products.find((p) => p.id === neg.product_id);
   const variant = product?.variants?.find((v) => v.id === neg.variant_id) || null;
   const buyer = store.users.find((u) => u.id === neg.buyer_id);
   const seller = store.users.find((u) => u.id === neg.seller_id);
+  const primaryImg =
+    product?.images?.find((i) => i.is_primary)?.image_url ||
+    product?.images?.[0]?.image_url ||
+    neg.product_image ||
+    null;
+  const askingPrice = Number(neg.asking_price ?? product?.price ?? 0);
+  const shippingCost =
+    product?.sale_method === "pickup"
+      ? 0
+      : Number(neg.shipping_cost ?? product?.shipping_cost ?? 0);
+  const proposals = (neg.events || []).filter((e) =>
+    ["proposal", "counter_proposal"].includes(e.kind)
+  );
+  const latestProposal = proposals.at(-1) || null;
+  const turnUsername =
+    neg.status === "open" && latestProposal
+      ? latestProposal.actor_username === buyer?.username
+        ? seller?.username || ""
+        : buyer?.username || ""
+      : null;
+  const referenceAmount = Number(neg.accepted_price ?? latestProposal?.amount ?? askingPrice);
+  const savingsPercent =
+    askingPrice > 0 && referenceAmount < askingPrice
+      ? Math.round(((askingPrice - referenceAmount) / askingPrice) * 100)
+      : 0;
+
   return {
     id: neg.id,
     product: neg.product_id,
     product_title: product?.title || neg.product_title || "",
+    product_image: primaryImg,
+    asking_price: askingPrice.toFixed(2),
+    shipping_cost: shippingCost.toFixed(2),
+    quantity: neg.quantity || 1,
     variant: neg.variant_id || null,
     variant_label: variant?.label || neg.variant_label || "",
     currency: neg.currency || product?.currency || "USD",
     buyer_username: buyer?.username || "",
     seller_username: seller?.username || "",
+    turn_username: turnUsername,
+    latest_offer_amount: latestProposal?.amount || null,
+    savings_percent: savingsPercent,
+    min_allowed_offer: askingPrice > 1 ? Number((askingPrice * 0.6).toFixed(2)) : 0.01,
+    auto_accepted: Boolean(neg.auto_accepted),
     status: neg.status,
     accepted_price: neg.accepted_price,
     proposal_count: neg.proposal_count,

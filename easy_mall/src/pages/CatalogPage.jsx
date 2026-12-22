@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { ImagePlus, RotateCcw, Search, X } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import { ArrowRight, Camera, ImagePlus, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import { SiteHeader } from "../components/layout/SiteHeader";
 import { SiteFooter } from "../components/layout/SiteFooter";
 import { ProductCard } from "../components/catalog/ProductCard";
@@ -8,7 +8,7 @@ import { SectionHeading, LoadingBlock, ErrorBlock } from "../components/ui/Statu
 import { useTheme } from "../features/theme/ThemeContext";
 import { useAuth } from "../features/auth/AuthContext";
 import { fetchCategories, fetchProductsPaginated, toggleFavorite, saveSearch } from "../features/catalog/api";
-import { fetchVisualSearchConfig, searchProductsByImage } from "../features/catalog/visualSearchApi";
+import { searchProductsByImage } from "../features/catalog/visualSearchApi";
 import { cx } from "../styles/theme";
 
 const CONDITIONS = [
@@ -65,10 +65,11 @@ export default function CatalogPage() {
   const [saveNotice, setSaveNotice] = useState(null);
   const [searchDraft, setSearchDraft] = useState(filters.search);
   const [cityDraft, setCityDraft] = useState(filters.city);
-  const [visualSearchEnabled, setVisualSearchEnabled] = useState(false);
-  const [visualSearchConfigLoading, setVisualSearchConfigLoading] = useState(true);
+  const [searchMode, setSearchMode] = useState("text"); // "text" | "visual"
+  const [showFilters, setShowFilters] = useState(false);
   const [visualSearchImage, setVisualSearchImage] = useState(null);
   const [visualSearchPreview, setVisualSearchPreview] = useState("");
+  const [visualSearchMeta, setVisualSearchMeta] = useState(null);
   const [visualSearchResults, setVisualSearchResults] = useState(null);
   const [visualSearchLoading, setVisualSearchLoading] = useState(false);
   const [visualSearchError, setVisualSearchError] = useState(null);
@@ -92,15 +93,6 @@ export default function CatalogPage() {
 
   useEffect(() => {
     fetchCategories().then(setCategories).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    fetchVisualSearchConfig()
-      .then(({ enabled }) => { if (active) setVisualSearchEnabled(Boolean(enabled)); })
-      .catch(() => { if (active) setVisualSearchEnabled(false); })
-      .finally(() => { if (active) setVisualSearchConfigLoading(false); });
-    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -202,14 +194,21 @@ export default function CatalogPage() {
 
   async function handleVisualSearch(event) {
     event.preventDefault();
-    if (!visualSearchEnabled || !visualSearchImage) return;
+    if (!visualSearchImage) return;
     const requestId = ++visualSearchRequestId.current;
     setVisualSearchLoading(true);
     setVisualSearchError(null);
     setVisualSearchResults(null);
+    setVisualSearchMeta(null);
     try {
       const response = await searchProductsByImage(visualSearchImage);
-      if (requestId === visualSearchRequestId.current) setVisualSearchResults(response.results || []);
+      if (requestId === visualSearchRequestId.current) {
+        setVisualSearchResults(response.results || []);
+        setVisualSearchMeta({
+          detected_label: response.detected_label || "",
+          keywords: response.keywords || [],
+        });
+      }
     } catch (error) {
       if (requestId === visualSearchRequestId.current) setVisualSearchError(error.message);
     } finally {
@@ -220,6 +219,7 @@ export default function CatalogPage() {
   function handleVisualImageChange(file) {
     visualSearchRequestId.current += 1;
     setVisualSearchResults(null);
+    setVisualSearchMeta(null);
     setVisualSearchError(null);
     setVisualSearchLoading(false);
     if (!file) {
@@ -267,95 +267,177 @@ export default function CatalogPage() {
           t={t}
         />
 
-        <form onSubmit={applySearch} className={cx("mb-4 flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2", t.border, t.cardBg)} role="search">
-          <Search className={cx("h-4 w-4 shrink-0", t.textMuted)} aria-hidden="true" />
-          <input
-            type="search"
-            value={searchDraft}
-            onChange={(event) => setSearchDraft(event.target.value)}
-            placeholder="Rechercher un produit, une description, une catégorie…"
-            aria-label="Rechercher dans le catalogue"
-            className={cx("min-w-0 flex-1 bg-transparent text-sm outline-none", t.textPrimary)}
-          />
-          {searchDraft && (
-            <button type="button" onClick={() => { setSearchDraft(""); updateFilter("search", ""); }} aria-label="Effacer la recherche" className={cx("rounded-full p-1", t.textMuted)}>
-              <X className="h-4 w-4" />
-            </button>
-          )}
-          <button type="submit" aria-label="Lancer la recherche" className="shrink-0 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white">
-            Rechercher
-          </button>
-        </form>
+        {/* Espace de recherche unifié */}
+        <div className={cx("mb-6 rounded-2xl border p-4 sm:p-5", t.cardBorder, t.cardBg)}>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <div className={cx("inline-flex rounded-xl border p-1", t.border, t.inputBg)} role="tablist" aria-label="Mode de recherche">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={searchMode === "text"}
+                onClick={() => setSearchMode("text")}
+                className={cx(
+                  "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap",
+                  searchMode === "text" ? "bg-indigo-600 text-white" : t.textMuted
+                )}
+              >
+                <Search className="h-3.5 w-3.5" /> Par mots-clés
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={searchMode === "visual"}
+                onClick={() => setSearchMode("visual")}
+                className={cx(
+                  "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap",
+                  searchMode === "visual" ? "bg-indigo-600 text-white" : t.textMuted
+                )}
+              >
+                <Camera className="h-3.5 w-3.5" /> Par photo (IA)
+              </button>
+            </div>
 
-        {filters.item_type !== "service" && (
-          <section className={cx("mb-6 min-w-0 overflow-hidden rounded-2xl border p-4 sm:p-5", t.cardBorder, t.cardBg)} aria-labelledby="visual-search-title">
-            <form onSubmit={handleVisualSearch} className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0 flex-1">
-                <h2 id="visual-search-title" className={cx("text-base font-semibold", t.textPrimary)}>Recherche par photo</h2>
-                <p className={cx("mt-1 break-words text-sm leading-5", t.textMuted)}>
-                  {visualSearchConfigLoading
-                    ? "Vérification de la disponibilité…"
-                    : visualSearchEnabled
-                      ? isAuthenticated
-                        ? "Votre photo sera transmise au moteur configuré uniquement lorsque vous lancerez la recherche."
-                        : "Connectez-vous pour lancer une recherche. Votre photo ne sera transmise qu’après votre action."
-                      : "Aucun moteur visuel n’est configuré. Votre photo reste sur cet appareil et aucun résultat fictif ne sera affiché."}
-                </p>
-              </div>
-              <div className="flex min-w-0 flex-col gap-2 sm:w-auto sm:flex-row">
-                <label className={cx("inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold sm:w-auto", t.border, t.textPrimary)}>
-                  <ImagePlus className="h-4 w-4" />
-                  Choisir une photo
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="sr-only"
-                    onChange={(event) => {
-                      handleVisualImageChange(event.target.files?.[0]);
-                      event.target.value = "";
-                    }}
-                  />
-                </label>
-                <button
-                  type="submit"
-                  disabled={!visualSearchEnabled || !isAuthenticated || !visualSearchImage || visualSearchLoading || visualSearchConfigLoading}
-                  className="min-h-11 w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-                >
-                  {visualSearchLoading ? "Recherche…" : "Rechercher"}
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowFilters((v) => !v)}
+                className={cx(
+                  "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition hover:border-indigo-400 lg:hidden",
+                  t.border,
+                  t.textPrimary
+                )}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {showFilters ? "Masquer filtres" : "Filtres"}
+              </button>
+              <Link
+                to="/assistant-achat"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline whitespace-nowrap"
+              >
+                Assistant d’achat <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+          </div>
+
+          {searchMode === "text" ? (
+            <form onSubmit={applySearch} className={cx("flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2", t.border, t.inputBg)} role="search">
+              <Search className={cx("h-4 w-4 shrink-0", t.textMuted)} aria-hidden="true" />
+              <input
+                type="search"
+                value={searchDraft}
+                onChange={(event) => setSearchDraft(event.target.value)}
+                placeholder="Rechercher un produit, un service, une catégorie…"
+                aria-label="Rechercher dans le catalogue"
+                className={cx("min-w-0 flex-1 bg-transparent text-sm outline-none", t.textPrimary)}
+              />
+              {searchDraft && (
+                <button type="button" onClick={() => { setSearchDraft(""); updateFilter("search", ""); }} aria-label="Effacer la recherche" className={cx("rounded-full p-1", t.textMuted)}>
+                  <X className="h-4 w-4" />
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setSearchMode("visual")}
+                aria-label="Rechercher avec une photo"
+                title="Rechercher par photo"
+                className={cx("hidden rounded-lg p-2 transition hover:bg-indigo-50 sm:inline-flex", t.textMuted)}
+              >
+                <Camera className="h-4 w-4" />
+              </button>
+              <button type="submit" aria-label="Lancer la recherche" className="shrink-0 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700">
+                Rechercher
+              </button>
             </form>
-            {visualSearchImage && visualSearchPreview && (
-              <div className={cx("mt-4 flex min-w-0 items-center gap-3 rounded-xl border p-2", t.border, t.surfaceAlt)}>
-                <img src={visualSearchPreview} alt="Aperçu de la photo sélectionnée" className="h-16 w-16 shrink-0 rounded-lg object-cover" />
+          ) : (
+            <form onSubmit={handleVisualSearch} className="flex flex-col gap-4" aria-labelledby="visual-search-title">
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0 flex-1">
-                  <p className={cx("truncate text-sm font-medium", t.textPrimary)}>{visualSearchImage.name}</p>
-                  <p className={cx("mt-0.5 text-xs", t.textMuted)}>{(visualSearchImage.size / (1024 * 1024)).toFixed(2)} Mo · Photo sélectionnée</p>
+                  <h2 id="visual-search-title" className={cx("text-sm font-semibold", t.textPrimary)}>
+                    Importez une photo pour retrouver des annonces similaires
+                  </h2>
+                  <p className={cx("mt-1 text-xs leading-5", t.textMuted)}>
+                    L’IA identifie l’article, son style et sa catégorie dans le catalogue disponible.
+                  </p>
                 </div>
-                <button type="button" onClick={() => handleVisualImageChange(null)} aria-label="Retirer la photo sélectionnée" title="Retirer la photo" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-rose-600 transition-colors hover:bg-rose-50 dark:hover:bg-rose-950/40">
-                  <X className="mx-auto h-4 w-4" />
-                </button>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <label className={cx("inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold transition hover:border-indigo-400", t.border, t.textPrimary)}>
+                    <ImagePlus className="h-4 w-4" />
+                    {visualSearchImage ? "Changer la photo" : "Choisir une photo"}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="sr-only"
+                      onChange={(event) => {
+                        handleVisualImageChange(event.target.files?.[0]);
+                        event.target.value = "";
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={!visualSearchImage || visualSearchLoading}
+                    className="min-h-11 rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {visualSearchLoading ? "Analyse en cours…" : "Chercher par photo"}
+                  </button>
+                </div>
               </div>
-            )}
-            {visualSearchError && <p role="alert" className="mt-2 text-sm text-rose-600">{visualSearchError}</p>}
-            {visualSearchResults && (
-              <div className={cx("mt-5 min-w-0 border-t pt-4", t.border)}>
-                <h3 className={cx("mb-3 text-sm font-semibold", t.textPrimary)}>
-                  Résultats visuels ({visualSearchResults.length})
-                </h3>
-                {visualSearchResults.length ? (
-                  <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
-                    {visualSearchResults.map((product, index) => (
-                      <ProductCard key={product.id} product={product} index={index} t={t} onToggleFavorite={handleToggleFavorite} />
-                    ))}
-                  </div>
-                ) : <p className={cx("text-sm", t.textMuted)}>Aucun produit similaire trouvé.</p>}
-              </div>
-            )}
-          </section>
-        )}
 
-        <div className="mb-6 grid min-w-0 grid-cols-1 gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4">
+              {visualSearchImage && visualSearchPreview && (
+                <div className={cx("flex min-w-0 items-center gap-3 rounded-xl border p-2.5", t.border, t.surfaceAlt)}>
+                  <img src={visualSearchPreview} alt="Aperçu de la photo sélectionnée" className="h-14 w-14 shrink-0 rounded-lg object-cover" />
+                  <div className="min-w-0 flex-1">
+                    <p className={cx("truncate text-sm font-medium", t.textPrimary)}>{visualSearchImage.name}</p>
+                    <p className={cx("mt-0.5 text-xs tabular-nums", t.textMuted)}>
+                      {(visualSearchImage.size / (1024 * 1024)).toFixed(2)} Mo · Prête pour l’analyse
+                    </p>
+                  </div>
+                  <button type="button" onClick={() => handleVisualImageChange(null)} aria-label="Retirer la photo sélectionnée" title="Retirer la photo" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-rose-600 transition-colors hover:bg-rose-50 dark:hover:bg-rose-950/40">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {visualSearchError && <p role="alert" className="text-sm text-rose-600">{visualSearchError}</p>}
+
+              {visualSearchResults && (
+                <div className={cx("border-t pt-4", t.border)}>
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className={cx("text-sm font-semibold", t.textPrimary)}>
+                        Résultats visuels ({visualSearchResults.length})
+                      </h3>
+                      {visualSearchMeta?.detected_label && (
+                        <p className={cx("mt-0.5 text-xs", t.textMuted)}>
+                          Détecté : {visualSearchMeta.detected_label}
+                          {visualSearchMeta.keywords?.length > 0 && ` · ${visualSearchMeta.keywords.slice(0, 4).join(", ")}`}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleVisualImageChange(null)}
+                      className="text-xs font-semibold text-indigo-600 hover:underline"
+                    >
+                      Effacer les résultats visuels
+                    </button>
+                  </div>
+                  {visualSearchResults.length ? (
+                    <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
+                      {visualSearchResults.map((product, index) => (
+                        <ProductCard key={product.id} product={product} index={index} t={t} onToggleFavorite={handleToggleFavorite} />
+                      ))}
+                    </div>
+                  ) : (
+                    <p className={cx("text-sm", t.textMuted)}>Aucun produit similaire trouvé pour cette photo.</p>
+                  )}
+                </div>
+              )}
+            </form>
+          )}
+        </div>
+
+        <div className={cx("mb-6 min-w-0 grid-cols-1 gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid lg:grid-cols-5", showFilters ? "grid" : "hidden lg:grid")}>
           <select value={filters.item_type} onChange={(e) => updateItemType(e.target.value)} className={inputClass}>
             <option value="">Produits et services</option>
             <option value="product">Produits</option>

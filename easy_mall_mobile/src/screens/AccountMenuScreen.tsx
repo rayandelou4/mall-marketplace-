@@ -184,12 +184,12 @@ export function AccountMenuScreen() {
         <View style={[styles.sectionCard, { backgroundColor: t.cardBg, borderColor: t.border }]}>
           <MenuRow
             icon="bar-chart-outline"
-            label="Administration : Statistiques"
+            label="Administration : Vue d'ensemble"
             onPress={() => navigation.navigate("AdminStats")}
           />
           <MenuRow
             icon="shield-checkmark-outline"
-            label="Administration : Modération"
+            label="Administration : Modération & Opérations"
             onPress={() => navigation.navigate("AdminModeration")}
           />
         </View>

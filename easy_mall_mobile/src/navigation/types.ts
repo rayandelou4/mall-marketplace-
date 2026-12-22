@@ -22,7 +22,8 @@ export type RootStackParamList = {
   Notifications: undefined;
   SellerDashboard: { initialSection?: string } | undefined;
   ListingForm: { productId?: string } | undefined;
-  PublicProfile: { username: string };
+  PublicProfile: { username: string; openCustomizer?: boolean };
+  SellerCatalog: { username?: string } | undefined;
   ChatThread: {
     conversationId: string;
     otherUsername: string;
@@ -32,6 +33,18 @@ export type RootStackParamList = {
   Settings: undefined;
   BuyerAssistant: undefined;
   AdminStats: undefined;
-  AdminModeration: undefined;
+  AdminModeration:
+    | {
+        initialTab?:
+          | "reports"
+          | "disputes"
+          | "messages"
+          | "verifications"
+          | "products"
+          | "users"
+          | "orders"
+          | "governance";
+      }
+    | undefined;
   HelpAndTerms: { tab?: "help" | "terms" } | undefined;
 };

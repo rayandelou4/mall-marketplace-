@@ -2,6 +2,31 @@ export type Currency = "USD" | "CDF" | string;
 export type ItemType = "product" | "service";
 export type SellerType = "individual" | "professional";
 
+export type ProfileThemeId = "indigo" | "emerald" | "amber" | "slate" | "rose";
+export type ProfileLayoutMode = "grid" | "editorial" | "compact";
+
+export interface ProfileSectionsConfig {
+  show_stats?: boolean;
+  show_bio?: boolean;
+  show_delivery?: boolean;
+  show_reviews?: boolean;
+}
+
+export interface ProfileLinksConfig {
+  website?: string;
+  instagram?: string;
+  facebook?: string;
+  tiktok?: string;
+}
+
+export interface ShopPolicies {
+  preparation_time?: string;
+  return_policy?: string;
+  warranty_info?: string;
+  payment_methods?: string[];
+  languages?: string;
+}
+
 export interface User {
   id: string;
   username: string;
@@ -14,23 +39,48 @@ export interface User {
   city?: string;
   country?: string;
   seller_type?: SellerType;
+  seller_type_display?: string;
   shop_name?: string;
   shop_description?: string;
   shop_logo_url?: string;
   shop_cover_url?: string;
+  shop_category?: string;
+  shop_address?: string;
+  shop_email?: string;
+  shop_whatsapp?: string;
+  shop_rccm?: string;
+  shop_policies?: ShopPolicies;
   average_rating?: string;
   total_sales?: number;
   total_purchases?: number;
   theme_preference?: "light" | "dark";
   is_staff?: boolean;
   is_email_verified?: boolean;
+  has_password?: boolean;
   show_phone_on_listings?: boolean;
+  public_whatsapp?: string | null;
   is_suspended?: boolean;
   date_joined?: string;
   location_display?: string;
-  verification_badges?: Array<{ level: string; label?: string }>;
+  public_location_display?: string;
+  verification_badges?: Array<{ level: string; label?: string; meaning?: string }>;
   certifications?: Array<{ level: string; is_active?: boolean; granted_at?: string }>;
   delivery_modes?: string[];
+  delivery_options?: Array<{
+    id: string;
+    mode: string;
+    mode_label?: string;
+    conditions?: string;
+    fees?: string;
+    estimated_delivery_days?: number | null;
+  }>;
+  profile_theme?: ProfileThemeId;
+  profile_layout?: ProfileLayoutMode;
+  profile_tagline?: string;
+  profile_hours?: string;
+  profile_featured_ids?: string[];
+  profile_sections?: ProfileSectionsConfig;
+  profile_links?: ProfileLinksConfig;
 }
 
 export interface Category {
@@ -90,6 +140,10 @@ export interface Product {
   comparison_offer_count?: number;
   comparison_seller_count?: number;
   comparison_lowest_price?: string | null;
+  is_negotiable?: boolean;
+  min_allowed_offer?: number | null;
+  min_offer_price?: string | null;
+  auto_accept_price?: string | null;
   status?: "draft" | "published" | "archived" | "sold";
   moderation_status?: string;
   created_at?: string;
@@ -147,6 +201,7 @@ export interface NegotiationEvent {
   kind: string;
   actor_username: string;
   amount?: string | null;
+  note?: string;
   created_at: string;
 }
 
@@ -154,12 +209,21 @@ export interface Negotiation {
   id: string;
   product: string;
   product_title: string;
+  product_image?: string | null;
+  asking_price?: string;
+  shipping_cost?: string;
+  quantity?: number;
   variant?: string | null;
   variant_label?: string;
   currency: Currency;
   buyer_username: string;
   seller_username: string;
-  status: "open" | "accepted" | "rejected" | "expired" | "completed";
+  turn_username?: string | null;
+  latest_offer_amount?: string | null;
+  savings_percent?: number;
+  min_allowed_offer?: number;
+  auto_accepted?: boolean;
+  status: "open" | "accepted" | "rejected" | "expired" | "withdrawn" | "completed";
   accepted_price?: string | null;
   proposal_count: number;
   max_proposals: number;
@@ -360,6 +424,10 @@ export interface ChatMessage {
   content: string;
   image_url?: string | null;
   voice_url?: string | null;
+  document_url?: string | null;
+  document_name?: string | null;
+  document_mime?: string | null;
+  document_size?: number | null;
   location_lat?: number | null;
   location_lng?: number | null;
   is_read: boolean;
@@ -384,6 +452,21 @@ export interface NotificationItem {
 export interface NotificationPreferences {
   price_drop_alerts: boolean;
   saved_search_alerts: boolean;
+  push_enabled?: boolean;
+  push_messages?: boolean;
+  push_orders?: boolean;
+  push_negotiations?: boolean;
+}
+
+export interface PushTokenStatus {
+  push_enabled: boolean;
+  registered_count: number;
+  devices: Array<{
+    platform: string;
+    device_name: string;
+    token_preview: string;
+    updated_at: string;
+  }>;
 }
 
 export interface DisputeMessage {
@@ -532,12 +615,41 @@ export interface SellerAnalytics {
   conversion_rate: number | null;
 }
 
+export interface AdminAuditLog {
+  id: string;
+  actor_id?: string;
+  actor_username: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  target_label?: string;
+  reason?: string;
+  ip?: string;
+  created_at: string;
+}
+
 export interface AdminStats {
-  users: { total: number; new_last_30_days: number };
+  users: {
+    total: number;
+    new_last_7_days?: number;
+    new_last_30_days: number;
+    staff_count?: number;
+    verified_email_count?: number;
+  };
   sellers: { total: number; individual: number; professional: number };
-  products: { published: number; active_listings: number; pending_moderation: number; sold: number };
+  products: {
+    total?: number;
+    published: number;
+    active_listings: number;
+    pending_moderation: number;
+    rejected_moderation?: number;
+    suspended_listings?: number;
+    services_count?: number;
+    sold: number;
+  };
   verification: { pending: number };
-  orders: { total: number; by_status: Record<string, number> };
+  orders: { total: number; recent_7_days?: number; by_status: Record<string, number> };
+  negotiations?: { total: number; open: number; accepted: number };
   moderation: {
     open_disputes: number;
     open_product_reports: number;
@@ -547,8 +659,56 @@ export interface AdminStats {
   };
   reviews: { total: number };
   revenue: {
+    commission_rate_percent?: number;
     gmv_by_currency: Record<string, number>;
     commissions_by_currency: Record<string, number>;
   };
   top_categories: Array<{ category__name: string; count: number }>;
+  recent_audits?: AdminAuditLog[];
+}
+
+export interface AdminUserRecord {
+  id: string;
+  username: string;
+  email: string;
+  first_name?: string;
+  last_name?: string;
+  city?: string;
+  country?: string;
+  seller_type?: SellerType;
+  shop_name?: string;
+  is_staff: boolean;
+  is_active: boolean;
+  is_email_verified: boolean;
+  is_suspended: boolean;
+  suspension_reason?: string;
+  listings_count: number;
+  orders_count: number;
+  open_disputes_count: number;
+  certifications?: string[];
+  date_joined: string;
+}
+
+export interface AdminProductRecord extends Product {
+  moderation_reason?: string;
+  is_suspended?: boolean;
+}
+
+export interface AdminOrderRecord extends Order {
+  buyer_username?: string;
+  has_dispute?: boolean;
+  admin_note?: string;
+}
+
+export interface AdminCategoryRecord extends Category {
+  product_count?: number;
+}
+
+export interface PlatformSettings {
+  commission_rate_percent: number;
+  auto_approve_listings: boolean;
+  negotiation_floor_percent: number;
+  negotiation_max_offers_per_day: number;
+  loyalty_max_redemption_percent: number;
+  maintenance_banner: string;
 }

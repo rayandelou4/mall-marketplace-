@@ -15,6 +15,39 @@ export async function fetchSellerAssistantConfig() {
   return request<{ enabled: boolean }>("/seller-assistant/config/");
 }
 
+export interface ListingSuggestions {
+  item_type: "product" | "service";
+  title: string;
+  description: string;
+  category_id?: string;
+  condition?: string;
+  suggested_price?: number | null;
+  suggested_currency?: "USD" | "CDF";
+  price_rationale?: string;
+  visual_attributes?: string[];
+  keywords?: string[];
+  quality_suggestions?: string[];
+  disclaimer?: string;
+}
+
+export async function requestListingSuggestions(
+  payload: FormData | {
+    image_urls?: string[];
+    notes?: string;
+    item_type?: string;
+    title?: string;
+    description?: string;
+    category_id?: string | null;
+    currency?: string;
+    price?: string;
+  }
+) {
+  return request<ListingSuggestions>("/seller-assistant/suggestions/", {
+    method: "POST",
+    body: payload,
+  });
+}
+
 export async function fetchVerificationLevels() {
   return request<{ levels: VerificationLevel[] }>("/seller-verification/levels/", {
     skipAuth: true,
@@ -63,7 +96,7 @@ export async function fetchAdminVerificationRequests() {
 export async function reviewVerificationRequest(
   requestId: string,
   payload: {
-    decision: "approve" | "reject" | "needs_more_info";
+    decision: "approve" | "reject" | "request_more_info";
     notes?: string;
     rejection_reason?: string;
     seller_message?: string;

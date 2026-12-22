@@ -1,6 +1,32 @@
 import { request } from "../lib/apiClient";
 import type { User } from "../types";
 
+export async function fetchAuthConfigApi() {
+  return request<{
+    google_enabled: boolean;
+    google_client_id: string;
+    google_ios_client_id?: string;
+    google_android_client_id?: string;
+    cloudinary_cloud_name?: string;
+    cloudinary_upload_preset?: string;
+    email_provider: string;
+    real_email_enabled: boolean;
+  }>("/accounts/auth-config/", {
+    skipAuth: true,
+  });
+}
+
+export async function googleLoginApi(payload: { id_token?: string; access_token?: string }) {
+  return request<{ access: string; refresh: string; is_new_user?: boolean; user: User }>(
+    "/accounts/google/",
+    {
+      method: "POST",
+      body: payload,
+      skipAuth: true,
+    }
+  );
+}
+
 export async function loginApi(payload: { identifier: string; password: string }) {
   return request<{ access: string; refresh: string; user: User }>("/accounts/login/", {
     method: "POST",
@@ -96,5 +122,16 @@ export async function updateMeApi(payload: Partial<User>) {
 export async function fetchPublicProfileApi(username: string) {
   return request<User>(`/accounts/users/${encodeURIComponent(username)}/`, {
     skipAuth: true,
+  });
+}
+
+export async function deleteMyAccountApi(payload: {
+  password?: string;
+  confirmation?: string;
+  refresh?: string | null;
+}) {
+  return request<{ detail: string }>("/accounts/me/delete/", {
+    method: "POST",
+    body: payload,
   });
 }

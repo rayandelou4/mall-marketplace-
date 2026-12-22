@@ -30,16 +30,23 @@ type HomeNav = CompositeNavigationProp<
 
 const HERO_SLIDES = [
   {
-    title: "Achetez et vendez en toute confiance",
-    subtitle: "Produits vérifiés, négociation directe et paiement à la livraison.",
+    title: "Produits & Services sur Mall",
+    subtitle: "Vendez vos articles ou publiez aussi vos prestations de services en quelques clics.",
     cta: "Explorer le catalogue",
-    image: "https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?auto=format&fit=crop&w=900&q=80",
+    image: require("../../assets/services/service_diverse_design_studio.jpg"),
   },
   {
-    title: "Services & pros près de chez vous",
-    subtitle: "Trouvez des prestataires qualifiés à Kinshasa, Lubumbashi et Goma.",
+    title: "Services & pros de tous horizons",
+    subtitle: "Trouvez des prestataires qualifiés ou proposez votre savoir-faire près de chez vous.",
     cta: "Voir les services",
-    image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=900&q=80",
+    image: require("../../assets/services/service_diverse_tech_repair.jpg"),
+    itemType: "service" as const,
+  },
+  {
+    title: "Beauté, déco & artisanat",
+    subtitle: "Coiffure, aménagement, photo ou dépannage : réservez votre prestation en confiance.",
+    cta: "Découvrir les services",
+    image: require("../../assets/services/service_diverse_beauty_salon.jpg"),
     itemType: "service" as const,
   },
 ];
@@ -210,7 +217,10 @@ export function HomeScreen() {
             }
             style={[styles.heroCard, { backgroundColor: t.accent }]}
           >
-            <Image source={{ uri: slide.image }} style={styles.heroImage} />
+            <Image
+              source={typeof slide.image === "string" ? { uri: slide.image } : slide.image}
+              style={styles.heroImage}
+            />
             <View style={styles.heroOverlay} />
             <View style={styles.heroTextWrap}>
               <StatusBadge label="Marketplace vérifiée" tone="accent" />

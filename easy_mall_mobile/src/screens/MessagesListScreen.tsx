@@ -124,6 +124,14 @@ export function MessagesListScreen() {
           placeholderTextColor={t.textMuted}
           style={[styles.searchInput, { color: t.textPrimary }]}
         />
+        {search ? (
+          <TouchableOpacity
+            onPress={() => setSearch("")}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          >
+            <Ionicons name="close-circle" size={18} color={t.textMuted} />
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       <ErrorBanner message={error} />

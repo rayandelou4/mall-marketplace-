@@ -1,3 +1,6 @@
+import dotenv from "dotenv";
+dotenv.config({ override: true });
+import crypto from "node:crypto";
 import http from "node:http";
 import path from "node:path";
 import fs from "node:fs";
@@ -10,12 +13,34 @@ import { WebSocketServer } from "ws";
 import { createStore, createUuid, DELIVERY_MODE_LABELS } from "./server/store.js";
 import {
   attachAuth,
+  getCloudinaryPublicConfig,
+  getGoogleClientConfig,
   issueTokens,
+  normalizePhoneNumber,
+  normalizeProfileLinks,
+  normalizeProfileSections,
+  normalizeShopPolicies,
+  PROFILE_LAYOUTS,
+  PROFILE_THEMES,
   requireAuth,
   requireStaff,
+  sanitizeShopEmail,
   serializeUser,
+  verifyGoogleCredentials,
   verifyJwt,
 } from "./server/auth.js";
+import {
+  getEmailProvider,
+  isRealEmailConfigured,
+  sendPasswordResetCodeEmail,
+  sendVerificationCodeEmail,
+} from "./server/email.js";
+import {
+  isAiConfigured,
+  runBuyerAssistantSearch,
+  runSellerListingSuggestions,
+  runVisualSearch,
+} from "./server/ai.js";
 import {
   computeCheckoutQuote,
   isProductAvailable,
@@ -31,7 +56,17 @@ import {
   serializeProductList,
   serializeProductReport,
   serializeVerificationRequest,
+  syncNegotiationExpiration,
 } from "./server/serializers.js";
+import { createAdminRouter, createRateLimiter } from "./server/adminRoutes.js";
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  dispatchPushForNotification,
+  getUserPushStatus,
+  registerUserPushToken,
+  removeAllTokensForUser,
+  removeUserPushToken,
+} from "./server/push.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -48,6 +83,8 @@ app.use(attachAuth(store));
 
 // Map conversationId -> Set<WebSocket>
 const wsRooms = new Map();
+// Map userId -> Set<WebSocket> for live negotiation updates
+const wsNegotiationUsers = new Map();
 
 function broadcastToConversation(conversationId, payload) {
   const sockets = wsRooms.get(String(conversationId));
@@ -58,6 +95,54 @@ function broadcastToConversation(conversationId, payload) {
       ws.send(raw);
     }
   }
+}
+
+function broadcastNegotiationUpdate(neg, eventType = "negotiation_updated") {
+  const serialized = serializeNegotiation(store, neg);
+  const raw = JSON.stringify({ type: eventType, negotiation: serialized });
+  for (const uid of [neg.buyer_id, neg.seller_id]) {
+    const sockets = wsNegotiationUsers.get(String(uid));
+    if (!sockets) continue;
+    for (const ws of sockets) {
+      if (ws.readyState === 1) {
+        ws.send(raw);
+      }
+    }
+  }
+}
+
+function normalizeListingNegotiationConfig({ item_type, price, is_negotiable, min_offer_price, auto_accept_price }) {
+  if ((item_type || "product") !== "product") {
+    return { is_negotiable: false, min_offer_price: null, auto_accept_price: null };
+  }
+  const enabled = is_negotiable === undefined ? true : Boolean(is_negotiable);
+  if (!enabled) {
+    return { is_negotiable: false, min_offer_price: null, auto_accept_price: null };
+  }
+  const listPrice = Number(price);
+  const minVal =
+    min_offer_price !== undefined && min_offer_price !== null && String(min_offer_price).trim() !== ""
+      ? Number(min_offer_price)
+      : null;
+  const autoVal =
+    auto_accept_price !== undefined && auto_accept_price !== null && String(auto_accept_price).trim() !== ""
+      ? Number(auto_accept_price)
+      : null;
+
+  if (minVal !== null && (!Number.isFinite(minVal) || minVal <= 0 || minVal >= listPrice)) {
+    return { error: "Le prix minimum accepté doit être strictement compris entre 0 et le prix affiché." };
+  }
+  if (autoVal !== null && (!Number.isFinite(autoVal) || autoVal <= 0 || autoVal >= listPrice)) {
+    return { error: "Le seuil d'acceptation automatique doit être strictement compris entre 0 et le prix affiché." };
+  }
+  if (minVal !== null && autoVal !== null && minVal > autoVal) {
+    return { error: "Le seuil d'acceptation automatique doit être supérieur ou égal au prix minimum." };
+  }
+  return {
+    is_negotiable: true,
+    min_offer_price: minVal !== null ? minVal.toFixed(2) : null,
+    auto_accept_price: autoVal !== null ? autoVal.toFixed(2) : null,
+  };
 }
 
 function createNotification(userId, notificationType, title, body = "", linkPath = "") {
@@ -72,22 +157,73 @@ function createNotification(userId, notificationType, title, body = "", linkPath
     created_at: new Date().toISOString(),
   };
   store.notifications.unshift(note);
+
+  const prefs = getNotificationPreferences(userId);
+  const unreadCount = store.notifications.filter((n) => n.user_id === userId && !n.is_read).length;
+  dispatchPushForNotification(store, note, prefs, unreadCount).catch(() => {});
+
   return note;
 }
 
 function getNotificationPreferences(userId) {
   let prefs = store.notificationPreferences.get(userId);
   if (!prefs) {
-    prefs = { price_drop_alerts: true, saved_search_alerts: true };
+    prefs = { ...DEFAULT_NOTIFICATION_PREFERENCES };
     store.notificationPreferences.set(userId, prefs);
   }
   return prefs;
 }
 
+function closeUserWebSockets(userId) {
+  const uid = String(userId);
+  const negSockets = wsNegotiationUsers.get(uid);
+  if (negSockets) {
+    for (const ws of negSockets) {
+      try {
+        ws.close(4003, "Session révoquée");
+      } catch {}
+    }
+    wsNegotiationUsers.delete(uid);
+  }
+  for (const room of wsRooms.values()) {
+    for (const ws of room) {
+      if (String(ws.userId) === uid) {
+        try {
+          ws.close(4003, "Session révoquée");
+        } catch {}
+        room.delete(ws);
+      }
+    }
+  }
+}
+
+function recordAdminAudit(req, { action, target_type, target_id, target_label = "", reason = "", metadata = null }) {
+  const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  const entry = {
+    id: createUuid(),
+    actor_id: req.user?.id || null,
+    actor_username: req.user?.username || "system",
+    action,
+    target_type,
+    target_id: target_id ? String(target_id) : "",
+    target_label: String(target_label || ""),
+    reason: String(reason || ""),
+    ip: forwarded || req.ip || req.socket?.remoteAddress || "",
+    metadata,
+    created_at: new Date().toISOString(),
+  };
+  store.adminAuditLogs.unshift(entry);
+  if (store.adminAuditLogs.length > 500) {
+    store.adminAuditLogs.length = 500;
+  }
+  return entry;
+}
+
 function getOrCreateLoyaltyAccount(userId) {
   let acc = store.loyaltyAccounts.get(userId);
+  const maxPct = Number(store.platformSettings?.loyalty_max_redemption_percent ?? 20);
   if (!acc) {
-    acc = { points_balance: 0, is_active: true, max_redemption_percent: 20 };
+    acc = { points_balance: 0, is_active: true, max_redemption_percent: maxPct };
     store.loyaltyAccounts.set(userId, acc);
   }
   return acc;
@@ -110,8 +246,300 @@ function recalculateSellerRating(sellerId) {
 // ============================================================================
 const api = express.Router();
 
+function buildUniqueUsername(store, email, givenName = "") {
+  const rawBase = (givenName || email.split("@")[0] || "utilisateur")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9_-]/g, "")
+    .slice(0, 20);
+  const base = rawBase.length >= 3 ? rawBase : `mall_${rawBase || "user"}`;
+  let candidate = base;
+  let attempt = 0;
+  while (store.users.some((u) => u.username.toLowerCase() === candidate.toLowerCase())) {
+    attempt += 1;
+    const suffix = attempt < 5 ? String(crypto.randomInt(10, 999)) : String(crypto.randomInt(1000, 99999));
+    candidate = `${base}_${suffix}`;
+  }
+  return candidate;
+}
+
+function sanitizeSafeExternalUrl(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  if (value.startsWith("/")) return value;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return value;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function sanitizeSafeMediaUrl(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  if (value.startsWith("/")) return value;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(value)) {
+    return value.length <= 2_500_000 ? value : "";
+  }
+  return sanitizeSafeExternalUrl(value);
+}
+
+function detectRasterImageMime(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return "image/jpeg";
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  // GIF: GIF87a / GIF89a
+  if (
+    buffer[0] === 0x47 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x38
+  ) {
+    return "image/gif";
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  // ISO BMFF (AVIF / HEIC / HEIF): ....ftyp(avif|avis|heic|heix|hevc|mif1|msf1)
+  if (buffer.subarray(4, 8).toString("ascii") === "ftyp") {
+    const brand = buffer.subarray(8, 12).toString("ascii").toLowerCase();
+    if (brand === "avif" || brand === "avis") return "image/avif";
+    if (["heic", "heix", "hevc", "hevx", "mif1", "msf1"].includes(brand)) {
+      return "image/heic";
+    }
+  }
+  return null;
+}
+
+const googleAuthRateLimiter = createRateLimiter({
+  keyPrefix: "auth_google",
+  windowMs: 10 * 60_000,
+  max: 30,
+});
+
+const mediaUploadRateLimiter = createRateLimiter({
+  keyPrefix: "media_upload",
+  windowMs: 10 * 60_000,
+  max: 40,
+});
+
+const signupAvatarRateLimiter = createRateLimiter({
+  keyPrefix: "signup_avatar_upload",
+  windowMs: 10 * 60_000,
+  max: 15,
+});
+
+const pushTestRateLimiter = createRateLimiter({
+  keyPrefix: "push_test",
+  windowMs: 5 * 60_000,
+  max: 10,
+});
+
+// --- Media fallback upload / serving ---
+api.post("/media/upload/", mediaUploadRateLimiter, (req, res, next) => {
+  const isSignupAvatar = !req.user && req.query?.purpose === "signup_avatar";
+  if (!req.user && !isSignupAvatar) {
+    return res.status(401).json({ detail: "Authentification requise pour téléverser un média." });
+  }
+  if (isSignupAvatar) {
+    return signupAvatarRateLimiter(req, res, next);
+  }
+  return next();
+}, upload.single("file"), (req, res) => {
+  const file = req.file;
+  if (!file || !file.buffer?.length) {
+    return res.status(400).json({ detail: "Aucun fichier image reçu." });
+  }
+  const maxBytes = req.user ? 10 * 1024 * 1024 : 3 * 1024 * 1024;
+  if (file.buffer.length > maxBytes) {
+    return res.status(400).json({
+      detail: req.user ? "L'image ne doit pas dépasser 10 Mo." : "La photo de profil ne doit pas dépasser 3 Mo.",
+    });
+  }
+  const detectedMime = detectRasterImageMime(file.buffer);
+  if (!detectedMime) {
+    return res.status(400).json({
+      detail: "Format d'image non pris en charge (JPEG, PNG, WebP, GIF, AVIF ou HEIC uniquement).",
+    });
+  }
+
+  const id = createUuid();
+  const extMap = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/avif": ".avif",
+    "image/heic": ".heic",
+  };
+  const safeBase = path
+    .basename(String(file.originalname || "image"), path.extname(String(file.originalname || "")))
+    .replace(/[^\w.\-]/g, "_")
+    .slice(0, 48) || "image";
+  const safeName = `${safeBase}${extMap[detectedMime] || ".jpg"}`;
+
+  store.mediaAssets.set(id, {
+    id,
+    buffer: file.buffer,
+    mimeType: detectedMime,
+    originalName: safeName,
+    size: file.buffer.length,
+    uploaderId: req.user?.id || null,
+    createdAt: Date.now(),
+  });
+  store.mediaAssetOrder.push(id);
+  while (store.mediaAssetOrder.length > 200) {
+    const oldestId = store.mediaAssetOrder.shift();
+    if (oldestId) store.mediaAssets.delete(oldestId);
+  }
+
+  return res.status(201).json({
+    id,
+    url: `/api/v1/media/${id}/`,
+    mime_type: detectedMime,
+    size: file.buffer.length,
+  });
+});
+
+api.get("/media/:id/", (req, res) => {
+  const asset = store.mediaAssets.get(req.params.id);
+  if (!asset) {
+    return res.status(404).json({ detail: "Image introuvable." });
+  }
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.setHeader("Content-Type", asset.mimeType);
+  res.setHeader("Content-Disposition", `inline; filename="${asset.originalName}"`);
+  return res.send(asset.buffer);
+});
+
 // --- Accounts ---
-api.post("/accounts/login/", (req, res) => {
+api.get("/accounts/auth-config/", (_req, res) => {
+  const googleCfg = getGoogleClientConfig();
+  const cloudinaryCfg = getCloudinaryPublicConfig();
+  return res.json({
+    google_enabled: googleCfg.allClientIds.length > 0,
+    google_client_id: googleCfg.webClientId,
+    google_ios_client_id: googleCfg.iosClientId,
+    google_android_client_id: googleCfg.androidClientId,
+    cloudinary_cloud_name: cloudinaryCfg.cloudName,
+    cloudinary_upload_preset: cloudinaryCfg.uploadPreset,
+    email_provider: getEmailProvider(),
+    real_email_enabled: isRealEmailConfigured(),
+  });
+});
+
+api.post("/accounts/google/", googleAuthRateLimiter, async (req, res) => {
+  try {
+    const idToken = String(req.body.id_token || req.body.credential || "").trim();
+    const accessToken = String(req.body.access_token || "").trim();
+    const profile = await verifyGoogleCredentials({ idToken, accessToken });
+
+    let user = store.users.find(
+      (u) =>
+        (profile.sub && u.google_sub === profile.sub) ||
+        u.email.toLowerCase() === profile.email
+    );
+
+    if (user && (user.is_suspended || user.is_active === false)) {
+      return res.status(403).json({ detail: "Ce compte est actuellement suspendu ou désactivé." });
+    }
+
+    let isNewUser = false;
+    if (!user) {
+      isNewUser = true;
+      user = {
+        id: createUuid(),
+        username: buildUniqueUsername(store, profile.email, profile.given_name),
+        email: profile.email,
+        google_sub: profile.sub,
+        has_password: false,
+        password_hash: bcrypt.hashSync(crypto.randomBytes(24).toString("hex"), 8),
+        first_name: profile.given_name,
+        last_name: profile.family_name,
+        phone_number: "",
+        avatar_url: sanitizeSafeExternalUrl(profile.picture),
+        bio: "",
+        city: "",
+        country: "République démocratique du Congo",
+        seller_type: "individual",
+        shop_name: "",
+        shop_description: "",
+        shop_logo_url: "",
+        shop_cover_url: "",
+        average_rating: "0.00",
+        total_sales: 0,
+        total_purchases: 0,
+        theme_preference: "light",
+        is_staff: false,
+        is_active: true,
+        is_email_verified: true,
+        show_phone_on_listings: false,
+        is_suspended: false,
+        date_joined: new Date().toISOString(),
+      };
+      store.users.push(user);
+      store.locationPreferences.set(user.id, {
+        show_country: true,
+        show_admin_area: true,
+        show_locality: true,
+        show_public_note: false,
+      });
+    } else {
+      if (profile.sub && !user.google_sub) user.google_sub = profile.sub;
+      user.is_email_verified = true;
+      if (!user.first_name && profile.given_name) user.first_name = profile.given_name;
+      if (!user.last_name && profile.family_name) user.last_name = profile.family_name;
+      if (!user.avatar_url && profile.picture) {
+        user.avatar_url = sanitizeSafeExternalUrl(profile.picture);
+      }
+    }
+
+    const tokens = issueTokens(user);
+    return res.json({
+      ...tokens,
+      is_new_user: isNewUser,
+      user: serializeUser(store, user, true),
+    });
+  } catch (err) {
+    const status = err.statusCode || 401;
+    return res.status(status).json({
+      detail: err.message || "Échec de l'authentification Google.",
+    });
+  }
+});
+
+const loginRateLimiter = createRateLimiter({
+  keyPrefix: "auth_login",
+  windowMs: 10 * 60_000,
+  max: 25,
+});
+
+api.post("/accounts/login/", loginRateLimiter, (req, res) => {
   const identifier = String(req.body.email || req.body.username || "").trim().toLowerCase();
   const password = String(req.body.password || "");
   if (!identifier || !password) {
@@ -147,15 +575,17 @@ api.post("/accounts/login/refresh/", (req, res) => {
   if (!payload || payload.token_type !== "refresh") {
     return res.status(401).json({ detail: "Token de rafraîchissement invalide." });
   }
-  const user = store.users.find((u) => u.id === payload.user_id && !u.is_suspended);
-  if (!user) {
-    return res.status(401).json({ detail: "Compte introuvable." });
+  const user = store.users.find(
+    (u) => u.id === payload.user_id && !u.is_suspended && u.is_active !== false
+  );
+  if (!user || (payload.token_version || 1) !== (user.token_version || 1)) {
+    return res.status(401).json({ detail: "Session révoquée ou expirée, reconnectez-vous." });
   }
   const { access } = issueTokens(user);
   return res.json({ access });
 });
 
-api.post("/accounts/register/", (req, res) => {
+api.post("/accounts/register/", async (req, res) => {
   const email = String(req.body.email || "").trim().toLowerCase();
   const username = String(req.body.username || "").trim();
   const password = String(req.body.password || "");
@@ -172,23 +602,41 @@ api.post("/accounts/register/", (req, res) => {
     return res.status(400).json({ username: ["Ce nom d'utilisateur est déjà pris."] });
   }
 
+  const sellerType = req.body.seller_type === "professional" ? "professional" : "individual";
+  if (sellerType === "professional" && !String(req.body.shop_name || "").trim()) {
+    return res.status(400).json({ detail: "Veuillez indiquer le nom commercial de votre boutique." });
+  }
+  const cleanPhone = normalizePhoneNumber(req.body.phone_number);
+  if (req.body.phone_number && String(req.body.phone_number).trim() && !cleanPhone) {
+    return res.status(400).json({ detail: "Veuillez saisir un numéro de téléphone valide (au moins 6 chiffres)." });
+  }
+  const cleanShopWhatsapp = normalizePhoneNumber(req.body.shop_whatsapp) || (sellerType === "professional" ? cleanPhone : "");
+
   const newUser = {
     id: createUuid(),
     username,
     email,
+    has_password: true,
     password_hash: bcrypt.hashSync(password, 8),
     first_name: String(req.body.first_name || "").trim(),
     last_name: String(req.body.last_name || "").trim(),
-    phone_number: String(req.body.phone_number || "").trim(),
-    avatar_url: "",
-    bio: "",
+    phone_number: cleanPhone,
+    avatar_url: sanitizeSafeMediaUrl(req.body.avatar_url),
+    bio: String(req.body.bio || "").trim().slice(0, 600),
     city: String(req.body.city || "").trim(),
     country: String(req.body.country || "République démocratique du Congo").trim(),
-    seller_type: req.body.seller_type === "professional" ? "professional" : "individual",
-    shop_name: String(req.body.shop_name || "").trim(),
-    shop_description: "",
-    shop_logo_url: "",
-    shop_cover_url: "",
+    seller_type: sellerType,
+    shop_name: sellerType === "professional" ? String(req.body.shop_name || "").trim() : "",
+    shop_category: sellerType === "professional" ? String(req.body.shop_category || "").trim().slice(0, 80) : "",
+    shop_description: sellerType === "professional" ? String(req.body.shop_description || "").trim().slice(0, 1200) : "",
+    shop_address: sellerType === "professional" ? String(req.body.shop_address || "").trim().slice(0, 200) : "",
+    shop_email: sellerType === "professional" ? sanitizeShopEmail(req.body.shop_email) : "",
+    shop_whatsapp: sellerType === "professional" ? cleanShopWhatsapp : "",
+    shop_rccm: sellerType === "professional" ? String(req.body.shop_rccm || "").trim().slice(0, 80) : "",
+    shop_policies: sellerType === "professional" ? normalizeShopPolicies(req.body.shop_policies) : normalizeShopPolicies(null),
+    profile_hours: sellerType === "professional" ? String(req.body.profile_hours || "").trim().slice(0, 100) : "",
+    shop_logo_url: sellerType === "professional" ? sanitizeSafeMediaUrl(req.body.shop_logo_url) : "",
+    shop_cover_url: sellerType === "professional" ? sanitizeSafeMediaUrl(req.body.shop_cover_url) : "",
     average_rating: "0.00",
     total_sales: 0,
     total_purchases: 0,
@@ -209,14 +657,16 @@ api.post("/accounts/register/", (req, res) => {
     show_public_note: false,
   });
 
+  let createdAddressId = null;
   if (req.body.street_address) {
     const countryMatch = store.countries.find(
       (c) =>
         c.name.toLowerCase() === newUser.country.toLowerCase() ||
         c.code === req.body.country_code
     );
+    createdAddressId = createUuid();
     store.privateAddresses.push({
-      id: createUuid(),
+      id: createdAddressId,
       user_id: newUser.id,
       label: String(req.body.address_label || "Adresse principale"),
       country_id: countryMatch?.id || null,
@@ -231,9 +681,28 @@ api.post("/accounts/register/", (req, res) => {
     });
   }
 
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const code = String(crypto.randomInt(100000, 999999));
   store.emailVerificationCodes.set(email, { code, expiresAt: Date.now() + 30 * 60_000 });
-  console.info(`[Mall] Verification code for ${email}: ${code} (demo fallback: 123456)`);
+
+  try {
+    await sendVerificationCodeEmail({
+      to: email,
+      firstName: newUser.first_name,
+      code,
+    });
+  } catch {
+    const idx = store.users.findIndex((u) => u.id === newUser.id);
+    if (idx !== -1) store.users.splice(idx, 1);
+    store.locationPreferences.delete(newUser.id);
+    store.emailVerificationCodes.delete(email);
+    if (createdAddressId) {
+      const addrIdx = store.privateAddresses.findIndex((a) => a.id === createdAddressId);
+      if (addrIdx !== -1) store.privateAddresses.splice(addrIdx, 1);
+    }
+    return res.status(502).json({
+      detail: "Impossible d'envoyer l'e-mail de vérification. Vérifiez votre adresse et réessayez.",
+    });
+  }
 
   return res.status(201).json({ user: serializeUser(store, newUser, true) });
 });
@@ -246,7 +715,11 @@ api.post("/accounts/email/verify/", (req, res) => {
     return res.status(404).json({ detail: "Utilisateur introuvable." });
   }
   const record = store.emailVerificationCodes.get(email);
-  if (code !== "123456" && (!record || record.code !== code || record.expiresAt < Date.now())) {
+  const allowDemoCode = !isRealEmailConfigured();
+  const isValidCode =
+    (allowDemoCode && code === "123456") ||
+    Boolean(record && record.code === code && record.expiresAt >= Date.now());
+  if (!isValidCode) {
     return res.status(400).json({ detail: "Code de vérification invalide ou expiré." });
   }
   user.is_email_verified = true;
@@ -254,24 +727,44 @@ api.post("/accounts/email/verify/", (req, res) => {
   return res.json({ detail: "E-mail vérifié avec succès." });
 });
 
-api.post("/accounts/email/resend/", (req, res) => {
+api.post("/accounts/email/resend/", async (req, res) => {
   const email = String(req.body.email || req.user?.email || "").trim().toLowerCase();
   const user = store.users.find((u) => u.email.toLowerCase() === email);
   if (user) {
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = String(crypto.randomInt(100000, 999999));
     store.emailVerificationCodes.set(email, { code, expiresAt: Date.now() + 30 * 60_000 });
-    console.info(`[Mall] Resent verification code for ${email}: ${code} (demo fallback: 123456)`);
+    try {
+      await sendVerificationCodeEmail({
+        to: email,
+        firstName: user.first_name,
+        code,
+      });
+    } catch {
+      return res.status(502).json({
+        detail: "L'envoi de l'e-mail a échoué. Réessayez dans quelques instants.",
+      });
+    }
   }
   return res.json({ detail: "Code renvoyé." });
 });
 
-api.post("/accounts/password/reset/request/", (req, res) => {
+api.post("/accounts/password/reset/request/", async (req, res) => {
   const email = String(req.body.email || "").trim().toLowerCase();
   const user = store.users.find((u) => u.email.toLowerCase() === email);
   if (user) {
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = String(crypto.randomInt(100000, 999999));
     store.passwordResetCodes.set(email, { code, expiresAt: Date.now() + 30 * 60_000 });
-    console.info(`[Mall] Password reset code for ${email}: ${code} (demo fallback: 123456)`);
+    try {
+      await sendPasswordResetCodeEmail({
+        to: email,
+        firstName: user.first_name,
+        code,
+      });
+    } catch {
+      return res.status(502).json({
+        detail: "Impossible d'envoyer l'e-mail de réinitialisation pour le moment.",
+      });
+    }
   }
   return res.json({ detail: "Si cet e-mail existe, un code a été envoyé." });
 });
@@ -280,7 +773,11 @@ api.post("/accounts/password/reset/verify/", (req, res) => {
   const email = String(req.body.email || "").trim().toLowerCase();
   const code = String(req.body.code || "").trim();
   const record = store.passwordResetCodes.get(email);
-  if (code !== "123456" && (!record || record.code !== code || record.expiresAt < Date.now())) {
+  const allowDemoCode = !isRealEmailConfigured();
+  const isValidCode =
+    (allowDemoCode && code === "123456") ||
+    Boolean(record && record.code === code && record.expiresAt >= Date.now());
+  if (!isValidCode) {
     return res.status(400).json({ detail: "Code invalide ou expiré." });
   }
   return res.json({ detail: "Code valide." });
@@ -295,10 +792,15 @@ api.post("/accounts/password/reset/confirm/", (req, res) => {
   }
   const user = store.users.find((u) => u.email.toLowerCase() === email);
   const record = store.passwordResetCodes.get(email);
-  if (!user || (code !== "123456" && (!record || record.code !== code || record.expiresAt < Date.now()))) {
+  const allowDemoCode = !isRealEmailConfigured();
+  const isValidCode =
+    (allowDemoCode && code === "123456") ||
+    Boolean(record && record.code === code && record.expiresAt >= Date.now());
+  if (!user || !isValidCode) {
     return res.status(400).json({ detail: "Code invalide ou expiré." });
   }
   user.password_hash = bcrypt.hashSync(newPassword, 8);
+  user.has_password = true;
   store.passwordResetCodes.delete(email);
   return res.json({ detail: "Mot de passe réinitialisé." });
 });
@@ -306,13 +808,14 @@ api.post("/accounts/password/reset/confirm/", (req, res) => {
 api.post("/accounts/password/change/", requireAuth, (req, res) => {
   const oldPassword = String(req.body.old_password || "");
   const newPassword = String(req.body.new_password || "");
-  if (!bcrypt.compareSync(oldPassword, req.user.password_hash)) {
+  if (req.user.has_password !== false && !bcrypt.compareSync(oldPassword, req.user.password_hash)) {
     return res.status(400).json({ detail: "Mot de passe actuel incorrect." });
   }
   if (newPassword.length < 8) {
     return res.status(400).json({ detail: "Le nouveau mot de passe doit contenir au moins 8 caractères." });
   }
   req.user.password_hash = bcrypt.hashSync(newPassword, 8);
+  req.user.has_password = true;
   return res.json({ detail: "Mot de passe mis à jour." });
 });
 
@@ -335,22 +838,191 @@ api.patch("/accounts/me/", requireAuth, (req, res) => {
     "avatar_url",
     "city",
     "country",
-    "seller_type",
     "shop_name",
     "shop_description",
     "shop_logo_url",
     "shop_cover_url",
     "show_phone_on_listings",
-    "phone_number",
     "theme_preference",
   ];
+  const mediaFields = new Set(["avatar_url", "shop_logo_url", "shop_cover_url"]);
   for (const field of editable) {
     if (req.body[field] !== undefined) {
-      req.user[field] = req.body[field];
+      req.user[field] = mediaFields.has(field)
+        ? sanitizeSafeMediaUrl(req.body[field])
+        : req.body[field];
     }
   }
+
+  if (req.body.seller_type !== undefined) {
+    req.user.seller_type = req.body.seller_type === "professional" ? "professional" : "individual";
+  }
+
+  if (req.body.phone_number !== undefined) {
+    const rawPhone = String(req.body.phone_number || "").trim();
+    if (!rawPhone) {
+      req.user.phone_number = "";
+    } else {
+      const normalized = normalizePhoneNumber(rawPhone);
+      if (!normalized) {
+        return res.status(400).json({ detail: "Veuillez saisir un numéro de téléphone valide (au moins 6 chiffres)." });
+      }
+      req.user.phone_number = normalized;
+    }
+  }
+
+  if (req.body.shop_category !== undefined) {
+    req.user.shop_category = String(req.body.shop_category || "").trim().slice(0, 80);
+  }
+  if (req.body.shop_address !== undefined) {
+    req.user.shop_address = String(req.body.shop_address || "").trim().slice(0, 200);
+  }
+  if (req.body.shop_email !== undefined) {
+    req.user.shop_email = sanitizeShopEmail(req.body.shop_email);
+  }
+  if (req.body.shop_whatsapp !== undefined) {
+    const rawShopWa = String(req.body.shop_whatsapp || "").trim();
+    if (!rawShopWa) {
+      req.user.shop_whatsapp = "";
+    } else {
+      const normalizedShopWa = normalizePhoneNumber(rawShopWa);
+      if (!normalizedShopWa) {
+        return res.status(400).json({ detail: "Veuillez saisir un numéro WhatsApp boutique valide (au moins 6 chiffres)." });
+      }
+      req.user.shop_whatsapp = normalizedShopWa;
+    }
+  }
+  if (req.body.shop_rccm !== undefined) {
+    req.user.shop_rccm = String(req.body.shop_rccm || "").trim().slice(0, 80);
+  }
+  if (req.body.shop_policies !== undefined) {
+    const currentPolicies = normalizeShopPolicies(req.user.shop_policies);
+    req.user.shop_policies = normalizeShopPolicies({
+      ...currentPolicies,
+      ...(req.body.shop_policies && typeof req.body.shop_policies === "object"
+        ? req.body.shop_policies
+        : {}),
+    });
+  }
+
+  if (req.body.profile_theme !== undefined) {
+    const theme = String(req.body.profile_theme || "").trim();
+    req.user.profile_theme = PROFILE_THEMES.has(theme) ? theme : "indigo";
+  }
+  if (req.body.profile_layout !== undefined) {
+    const layout = String(req.body.profile_layout || "").trim();
+    req.user.profile_layout = PROFILE_LAYOUTS.has(layout) ? layout : "grid";
+  }
+  if (req.body.profile_tagline !== undefined) {
+    req.user.profile_tagline = String(req.body.profile_tagline || "").trim().slice(0, 140);
+  }
+  if (req.body.profile_hours !== undefined) {
+    req.user.profile_hours = String(req.body.profile_hours || "").trim().slice(0, 100);
+  }
+  if (req.body.profile_featured_ids !== undefined) {
+    const ownedIds = new Set(
+      store.products.filter((p) => p.seller_id === req.user.id).map((p) => p.id)
+    );
+    const list = Array.isArray(req.body.profile_featured_ids) ? req.body.profile_featured_ids : [];
+    req.user.profile_featured_ids = Array.from(
+      new Set(list.map((id) => String(id || "").trim()).filter((id) => ownedIds.has(id)))
+    ).slice(0, 3);
+  }
+  if (req.body.profile_sections !== undefined) {
+    const currentSections = normalizeProfileSections(req.user.profile_sections);
+    req.user.profile_sections = normalizeProfileSections({
+      ...currentSections,
+      ...(req.body.profile_sections && typeof req.body.profile_sections === "object"
+        ? req.body.profile_sections
+        : {}),
+    });
+  }
+  if (req.body.profile_links !== undefined) {
+    const currentLinks = normalizeProfileLinks(req.user.profile_links);
+    req.user.profile_links = normalizeProfileLinks({
+      ...currentLinks,
+      ...(req.body.profile_links && typeof req.body.profile_links === "object"
+        ? req.body.profile_links
+        : {}),
+    });
+  }
+
   return res.json(serializeUser(store, req.user, true));
 });
+
+function handleDeleteMyAccount(req, res) {
+  const user = req.user;
+  const uid = user.id;
+  const emailLower = String(user.email || "").toLowerCase();
+
+  if (user.has_password !== false) {
+    const password = String(req.body?.password || "");
+    if (!password) {
+      return res.status(400).json({ detail: "Veuillez saisir votre mot de passe actuel pour confirmer." });
+    }
+    if (!bcrypt.compareSync(password, user.password_hash)) {
+      return res.status(403).json({ detail: "Mot de passe incorrect." });
+    }
+  } else {
+    const confirmation = String(req.body?.confirmation || "").trim().toUpperCase();
+    if (confirmation !== "SUPPRIMER") {
+      return res.status(400).json({
+        detail: "Saisissez SUPPRIMER pour confirmer la suppression définitive du compte.",
+      });
+    }
+  }
+
+  const ownedProductIds = new Set(
+    store.products.filter((p) => p.seller_id === uid).map((p) => p.id)
+  );
+
+  store.products = store.products.filter((p) => p.seller_id !== uid);
+  store.favorites = store.favorites.filter(
+    (f) => f.user_id !== uid && !ownedProductIds.has(f.product_id)
+  );
+  store.sellerFavorites = store.sellerFavorites.filter(
+    (sf) => sf.user_id !== uid && sf.seller_id !== uid
+  );
+  store.savedSearches = store.savedSearches.filter((ss) => ss.user_id !== uid);
+  store.privateAddresses = store.privateAddresses.filter((a) => a.user_id !== uid);
+  store.deliveryOptions = store.deliveryOptions.filter((d) => d.seller_id !== uid);
+  store.pickupLocations = store.pickupLocations.filter((p) => p.seller_id !== uid);
+  store.promotions = store.promotions.filter((pr) => pr.seller_id !== uid);
+  store.notifications = store.notifications.filter((n) => n.user_id !== uid);
+  store.certifications = store.certifications.filter((c) => c.user_id !== uid);
+  store.verificationRequests = store.verificationRequests.filter((r) => r.user_id !== uid);
+  store.verificationDocuments = store.verificationDocuments.filter((d) => d.user_id !== uid);
+  store.productReports = store.productReports.filter((r) => !ownedProductIds.has(r.product_id));
+  store.stockMovements = store.stockMovements.filter((m) => !ownedProductIds.has(m.product_id));
+  store.productActivities = store.productActivities.filter((a) => !ownedProductIds.has(a.product_id));
+  store.negotiations = store.negotiations.filter(
+    (n) =>
+      !((n.buyer_id === uid || n.seller_id === uid || ownedProductIds.has(n.product_id)) && n.status === "open")
+  );
+
+  store.sellerLocations.delete(uid);
+  store.locationPreferences.delete(uid);
+  store.notificationPreferences.delete(uid);
+  removeAllTokensForUser(store, uid);
+  store.loyaltyAccounts.delete(uid);
+  store.hiddenOrderIds.delete(uid);
+  store.hiddenSaleIds.delete(uid);
+  if (emailLower) {
+    store.emailVerificationCodes.delete(emailLower);
+    store.passwordResetCodes.delete(emailLower);
+  }
+
+  if (req.body?.refresh) {
+    store.blacklistedRefreshTokens.add(String(req.body.refresh));
+  }
+
+  store.users = store.users.filter((u) => u.id !== uid);
+
+  return res.json({ detail: "Votre compte et vos données ont été supprimés définitivement." });
+}
+
+api.delete("/accounts/me/", requireAuth, handleDeleteMyAccount);
+api.post("/accounts/me/delete/", requireAuth, handleDeleteMyAccount);
 
 api.get("/accounts/users/:username/", (req, res) => {
   const target = store.users.find(
@@ -481,12 +1153,26 @@ api.post("/catalog/products/", requireAuth, (req, res) => {
     shipping_cost = 0,
     sale_method = "delivery",
     status = "draft",
+    is_negotiable = true,
+    min_offer_price = null,
+    auto_accept_price = null,
     images = [],
     variants = [],
   } = req.body;
 
   if (!title || price === undefined || price === "" || !category) {
     return res.status(400).json({ detail: "Titre, catégorie et prix sont obligatoires." });
+  }
+
+  const negCfg = normalizeListingNegotiationConfig({
+    item_type,
+    price,
+    is_negotiable,
+    min_offer_price,
+    auto_accept_price,
+  });
+  if (negCfg.error) {
+    return res.status(400).json({ detail: negCfg.error });
   }
 
   const normalizedVariants = Array.isArray(variants)
@@ -524,12 +1210,16 @@ api.post("/catalog/products/", requireAuth, (req, res) => {
     pending_expiration_hours: Number(pending_expiration_hours) || 48,
     shipping_cost: item_type === "product" && sale_method === "delivery" ? Number(shipping_cost || 0).toFixed(2) : "0.00",
     sale_method: item_type === "product" ? sale_method : "delivery",
+    is_negotiable: negCfg.is_negotiable,
+    min_offer_price: negCfg.min_offer_price,
+    auto_accept_price: negCfg.auto_accept_price,
     status,
-    moderation_status: "approved",
+    moderation_status: store.platformSettings?.auto_approve_listings === false ? "pending" : "approved",
     is_suspended: false,
     views_count: 0,
     favorites_count: 0,
     images: (Array.isArray(images) ? images : [])
+      .map((image_url) => sanitizeSafeMediaUrl(image_url))
       .filter(Boolean)
       .slice(0, 3)
       .map((image_url, idx) => ({
@@ -635,13 +1325,40 @@ api.patch("/catalog/products/:id/", requireAuth, (req, res) => {
   if (req.body.shipping_cost !== undefined) {
     product.shipping_cost = Number(req.body.shipping_cost || 0).toFixed(2);
   }
+  if (
+    req.body.is_negotiable !== undefined ||
+    req.body.min_offer_price !== undefined ||
+    req.body.auto_accept_price !== undefined ||
+    req.body.item_type !== undefined ||
+    req.body.price !== undefined
+  ) {
+    const negCfg = normalizeListingNegotiationConfig({
+      item_type: product.item_type,
+      price: product.price,
+      is_negotiable: req.body.is_negotiable !== undefined ? req.body.is_negotiable : product.is_negotiable,
+      min_offer_price:
+        req.body.min_offer_price !== undefined ? req.body.min_offer_price : product.min_offer_price,
+      auto_accept_price:
+        req.body.auto_accept_price !== undefined ? req.body.auto_accept_price : product.auto_accept_price,
+    });
+    if (negCfg.error) {
+      return res.status(400).json({ detail: negCfg.error });
+    }
+    product.is_negotiable = negCfg.is_negotiable;
+    product.min_offer_price = negCfg.min_offer_price;
+    product.auto_accept_price = negCfg.auto_accept_price;
+  }
   if (Array.isArray(req.body.images)) {
-    product.images = req.body.images.filter(Boolean).slice(0, 3).map((image_url, idx) => ({
-      id: createUuid(),
-      image_url,
-      order: idx,
-      is_primary: idx === 0,
-    }));
+    product.images = req.body.images
+      .map((image_url) => sanitizeSafeMediaUrl(image_url))
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((image_url, idx) => ({
+        id: createUuid(),
+        image_url,
+        order: idx,
+        is_primary: idx === 0,
+      }));
   }
   if (Array.isArray(req.body.variants)) {
     product.variants = req.body.variants.map((v) => ({
@@ -1175,6 +1892,10 @@ api.post("/localization/addresses/", requireAuth, (req, res) => {
       .filter((a) => a.user_id === req.user.id)
       .forEach((a) => { a.is_default = false; });
   }
+  const resolvedPhone = normalizePhoneNumber(phone_number) || normalizePhoneNumber(req.user.phone_number) || "";
+  if (resolvedPhone && !normalizePhoneNumber(req.user.phone_number)) {
+    req.user.phone_number = resolvedPhone;
+  }
   const addr = {
     id: createUuid(),
     user_id: req.user.id,
@@ -1186,7 +1907,7 @@ api.post("/localization/addresses/", requireAuth, (req, res) => {
     administrative_area_name,
     street_address: String(street_address).trim(),
     landmark: String(landmark).trim(),
-    phone_number: String(phone_number).trim(),
+    phone_number: resolvedPhone,
     is_default: Boolean(is_default || !store.privateAddresses.some((a) => a.user_id === req.user.id)),
     created_at: new Date().toISOString(),
   };
@@ -1197,12 +1918,42 @@ api.post("/localization/addresses/", requireAuth, (req, res) => {
 api.patch("/localization/addresses/:id/", requireAuth, (req, res) => {
   const addr = store.privateAddresses.find((a) => a.id === req.params.id && a.user_id === req.user.id);
   if (!addr) return res.status(404).json({ detail: "Adresse introuvable." });
-  if (req.body.is_default) {
+  const {
+    label,
+    country_id,
+    country_code,
+    country_name,
+    administrative_area_id,
+    administrative_area_name,
+    street_address,
+    landmark,
+    phone_number,
+    is_default,
+  } = req.body;
+  if (street_address !== undefined && !String(street_address).trim()) {
+    return res.status(400).json({ detail: "L'adresse détaillée est requise." });
+  }
+  if (is_default) {
     store.privateAddresses
       .filter((a) => a.user_id === req.user.id)
       .forEach((a) => { a.is_default = false; });
   }
-  Object.assign(addr, req.body);
+  if (label !== undefined) addr.label = String(label).trim();
+  if (country_id !== undefined) addr.country_id = country_id;
+  if (country_code !== undefined) addr.country_code = String(country_code || "").trim();
+  if (country_name !== undefined) addr.country_name = String(country_name || "").trim();
+  if (administrative_area_id !== undefined) addr.administrative_area_id = administrative_area_id;
+  if (administrative_area_name !== undefined) addr.administrative_area_name = String(administrative_area_name || "").trim();
+  if (street_address !== undefined) addr.street_address = String(street_address).trim();
+  if (landmark !== undefined) addr.landmark = String(landmark || "").trim();
+  if (phone_number !== undefined) {
+    const normalizedAddrPhone = normalizePhoneNumber(phone_number);
+    addr.phone_number = normalizedAddrPhone || (String(phone_number || "").trim() ? addr.phone_number : "");
+    if (normalizedAddrPhone && !normalizePhoneNumber(req.user.phone_number)) {
+      req.user.phone_number = normalizedAddrPhone;
+    }
+  }
+  if (is_default !== undefined) addr.is_default = Boolean(is_default);
   return res.json(serializePrivateAddress(addr));
 });
 
@@ -1332,6 +2083,24 @@ api.post("/orders/orders/", requireAuth, (req, res) => {
       }
     } else if (product.item_type === "product" && product.stock_quantity < qty) {
       return res.status(400).json({ detail: `Stock insuffisant pour ${product.title}.` });
+    }
+    if (raw.negotiation_id) {
+      const neg = store.negotiations.find((n) => n.id === raw.negotiation_id);
+      if (!neg) {
+        return res.status(400).json({ detail: "Négociation introuvable." });
+      }
+      syncNegotiationExpiration(neg);
+      if (neg.buyer_id !== req.user.id || neg.product_id !== product.id || (neg.variant_id || null) !== (variant?.id || null)) {
+        return res.status(403).json({ detail: "Cette négociation ne correspond pas à votre commande." });
+      }
+      if (neg.status !== "accepted") {
+        return res.status(400).json({ detail: "Cette offre négociée a expiré ou n'est plus active." });
+      }
+      if (qty > (neg.quantity || 1)) {
+        return res.status(400).json({
+          detail: `Le prix négocié s'applique uniquement à ${neg.quantity || 1} unité(s).`,
+        });
+      }
     }
     resolvedLines.push({ raw, product, variant, qty });
   }
@@ -1586,10 +2355,17 @@ api.get("/payments/wallet/", requireAuth, (_req, res) => {
   return res.json({ balance: "0.00", currency: "USD" });
 });
 
-// --- Negotiations ---
+// --- Negotiations (eBay Best Offer + Leboncoin + Vinted professional rules) ---
 api.get("/negotiations/", requireAuth, (req, res) => {
+  const productFilter = req.query.product_id ? String(req.query.product_id) : null;
+  const statusFilter = req.query.status ? String(req.query.status) : null;
   const list = store.negotiations
     .filter((n) => n.buyer_id === req.user.id || n.seller_id === req.user.id)
+    .map((n) => {
+      syncNegotiationExpiration(n);
+      return n;
+    })
+    .filter((n) => (!productFilter || n.product_id === productFilter) && (!statusFilter || n.status === statusFilter))
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
     .map((n) => serializeNegotiation(store, n));
   return res.json(list);
@@ -1600,51 +2376,152 @@ api.post("/negotiations/", requireAuth, (req, res) => {
   if (!product || !isProductAvailable(product)) {
     return res.status(404).json({ detail: "Annonce indisponible." });
   }
+  if (product.item_type !== "product" || product.is_negotiable === false) {
+    return res.status(400).json({ detail: "Le vendeur n'accepte pas les négociations sur cette annonce." });
+  }
   if (product.seller_id === req.user.id) {
     return res.status(400).json({ detail: "Vous ne pouvez pas négocier votre propre annonce." });
   }
-  const amount = Number(req.body.amount);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    return res.status(400).json({ detail: "Montant invalide." });
-  }
+
   const variant = req.body.variant_id
     ? product.variants?.find((v) => v.id === req.body.variant_id) || null
     : null;
+  if (product.variants?.length && !variant) {
+    return res.status(400).json({ detail: "Choisissez une variante avant d'envoyer une offre." });
+  }
+
+  const quantity = Math.max(1, Math.floor(Number(req.body.quantity) || 1));
+  const availableStock = variant ? Number(variant.stock_quantity) : Number(product.stock_quantity);
+  if (quantity > availableStock) {
+    return res.status(400).json({ detail: `Stock disponible insuffisant (${availableStock} unité(s)).` });
+  }
+
+  // Prevent duplicate active negotiation for same buyer + product + variant
+  for (const n of store.negotiations) {
+    syncNegotiationExpiration(n);
+  }
+  const existing = store.negotiations.find(
+    (n) =>
+      n.buyer_id === req.user.id &&
+      n.product_id === product.id &&
+      (n.variant_id || null) === (variant?.id || null) &&
+      (n.status === "open" || n.status === "accepted")
+  );
+  if (existing) {
+    return res.status(409).json({
+      detail:
+        existing.status === "accepted"
+          ? "Une offre est déjà acceptée pour cet article. Finalisez votre commande depuis Négociations."
+          : "Vous avez déjà une négociation en cours sur cet article.",
+      negotiation_id: existing.id,
+    });
+  }
+
+  // Rolling 24h anti-spam guard (Leboncoin rule: configurable max offers per 24h)
+  const maxOffersPerDay = Number(store.platformSettings?.negotiation_max_offers_per_day ?? 15);
+  const dayAgoMs = Date.now() - 24 * 3600_000;
+  const recentBuyerOffers = store.negotiations.filter(
+    (n) => n.buyer_id === req.user.id && new Date(n.created_at).getTime() >= dayAgoMs
+  ).length;
+  if (recentBuyerOffers >= maxOffersPerDay) {
+    return res.status(429).json({
+      detail: `Limite quotidienne atteinte (${maxOffersPerDay} offres max par tranche de 24 h). Réessayez plus tard.`,
+    });
+  }
+
+  const amount = Number(req.body.amount);
+  const listPrice = Number(product.price);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return res.status(400).json({ detail: "Montant invalide." });
+  }
+  if (amount >= listPrice) {
+    return res.status(400).json({
+      detail: "Votre offre atteint ou dépasse le prix affiché : ajoutez directement l'article au panier.",
+    });
+  }
+
+  // Platform minimum floor (default 60% = max 40% discount)
+  const floorPct = Number(store.platformSettings?.negotiation_floor_percent ?? 60);
+  const platformMin = listPrice > 1 ? Number((listPrice * (floorPct / 100)).toFixed(2)) : 0.01;
+  if (amount < platformMin) {
+    return res.status(400).json({
+      detail: `Offre trop basse : le minimum autorisé sur cette annonce est de ${platformMin.toFixed(2)} ${product.currency} (plancher ${floorPct} %).`,
+    });
+  }
+
+  // Seller private auto-decline threshold (eBay Best Offer rule, never expose exact threshold)
+  if (product.min_offer_price != null && amount < Number(product.min_offer_price)) {
+    return res.status(400).json({
+      detail:
+        "Offre refusée automatiquement : ce montant est inférieur au seuil accepté par le vendeur. Proposez un montant plus élevé.",
+      auto_declined: true,
+    });
+  }
+
+  const note = String(req.body.note || "").trim().slice(0, 280);
   const now = new Date().toISOString();
+  const primaryImg =
+    product.images?.find((i) => i.is_primary)?.image_url || product.images?.[0]?.image_url || null;
+  const shouldAutoAccept =
+    product.auto_accept_price != null && amount >= Number(product.auto_accept_price);
+
+  const events = [
+    {
+      id: createUuid(),
+      kind: "proposal",
+      actor_username: req.user.username,
+      amount: amount.toFixed(2),
+      note,
+      created_at: now,
+    },
+  ];
+
+  if (shouldAutoAccept) {
+    events.push({
+      id: createUuid(),
+      kind: "accepted",
+      actor_username: "Système (auto-accept)",
+      amount: amount.toFixed(2),
+      note: "Offre acceptée automatiquement selon les critères du vendeur.",
+      created_at: now,
+    });
+  }
+
   const neg = {
     id: createUuid(),
     product_id: product.id,
     product_title: product.title,
+    product_image: primaryImg,
+    asking_price: product.price,
+    shipping_cost: product.sale_method === "pickup" ? "0.00" : String(product.shipping_cost ?? "0.00"),
+    quantity,
     variant_id: variant?.id || null,
     variant_label: variant?.label || "",
     currency: product.currency,
     buyer_id: req.user.id,
     seller_id: product.seller_id,
-    status: "open",
-    accepted_price: null,
+    status: shouldAutoAccept ? "accepted" : "open",
+    accepted_price: shouldAutoAccept ? amount.toFixed(2) : null,
+    auto_accepted: shouldAutoAccept,
     proposal_count: 1,
     max_proposals: 5,
     expires_at: new Date(Date.now() + 48 * 3600_000).toISOString(),
-    reserved_until: null,
-    events: [
-      {
-        id: createUuid(),
-        kind: "proposal",
-        actor_username: req.user.username,
-        amount: amount.toFixed(2),
-        created_at: now,
-      },
-    ],
+    reserved_until: shouldAutoAccept ? new Date(Date.now() + 24 * 3600_000).toISOString() : null,
+    events,
     created_at: now,
   };
   store.negotiations.unshift(neg);
+
   createNotification(
     product.seller_id,
     "promotion",
-    `Nouvelle offre sur ${product.title}`,
-    `${req.user.username} propose ${amount.toFixed(2)} ${product.currency}.`,
+    shouldAutoAccept ? `Offre auto-acceptée : ${product.title}` : `Nouvelle offre sur ${product.title}`,
+    shouldAutoAccept
+      ? `${req.user.username} a proposé ${amount.toFixed(2)} ${product.currency} (×${quantity}) — acceptation automatique activée.`
+      : `${req.user.username} propose ${amount.toFixed(2)} ${product.currency} (×${quantity}).`,
     "/negociations"
   );
+  broadcastNegotiationUpdate(neg, "negotiation_created");
   return res.status(201).json(serializeNegotiation(store, neg));
 });
 
@@ -1652,11 +2529,23 @@ api.post("/negotiations/:id/accept/", requireAuth, (req, res) => {
   const neg = store.negotiations.find(
     (n) => n.id === req.params.id && (n.buyer_id === req.user.id || n.seller_id === req.user.id)
   );
-  if (!neg || neg.status !== "open") return res.status(400).json({ detail: "Négociation non modifiable." });
+  if (!neg) return res.status(404).json({ detail: "Négociation introuvable." });
+  syncNegotiationExpiration(neg);
+  if (neg.status !== "open") return res.status(400).json({ detail: "Négociation clôturée ou expirée." });
+
   const latest = neg.events.filter((e) => ["proposal", "counter_proposal"].includes(e.kind)).at(-1);
   if (latest?.actor_username === req.user.username) {
     return res.status(400).json({ detail: "En attente de la réponse de l'autre partie." });
   }
+
+  const product = store.products.find((p) => p.id === neg.product_id);
+  const variant = product?.variants?.find((v) => v.id === neg.variant_id) || null;
+  const availableStock = variant ? Number(variant.stock_quantity) : Number(product?.stock_quantity ?? 0);
+  if (!product || !isProductAvailable(product) || availableStock < (neg.quantity || 1)) {
+    return res.status(400).json({ detail: "Le stock de cet article n'est plus suffisant." });
+  }
+
+  const note = String(req.body?.note || "").trim().slice(0, 280);
   const now = new Date().toISOString();
   neg.status = "accepted";
   neg.accepted_price = latest.amount;
@@ -1666,16 +2555,19 @@ api.post("/negotiations/:id/accept/", requireAuth, (req, res) => {
     kind: "accepted",
     actor_username: req.user.username,
     amount: latest.amount,
+    note,
     created_at: now,
   });
+
   const otherId = req.user.id === neg.buyer_id ? neg.seller_id : neg.buyer_id;
   createNotification(
     otherId,
     "promotion",
     `Offre acceptée : ${neg.product_title}`,
-    `Prix convenu : ${neg.accepted_price} ${neg.currency}.`,
+    `Prix convenu : ${neg.accepted_price} ${neg.currency}. Réservé pendant 24 h.`,
     "/negociations"
   );
+  broadcastNegotiationUpdate(neg, "negotiation_accepted");
   return res.json(serializeNegotiation(store, neg));
 });
 
@@ -1683,15 +2575,66 @@ api.post("/negotiations/:id/reject/", requireAuth, (req, res) => {
   const neg = store.negotiations.find(
     (n) => n.id === req.params.id && (n.buyer_id === req.user.id || n.seller_id === req.user.id)
   );
-  if (!neg || neg.status !== "open") return res.status(400).json({ detail: "Négociation non modifiable." });
+  if (!neg) return res.status(404).json({ detail: "Négociation introuvable." });
+  syncNegotiationExpiration(neg);
+  if (neg.status !== "open") return res.status(400).json({ detail: "Négociation clôturée ou expirée." });
+
+  const latest = neg.events.filter((e) => ["proposal", "counter_proposal"].includes(e.kind)).at(-1);
+  if (latest?.actor_username === req.user.username) {
+    return res.status(400).json({
+      detail: "En attente de l'autre partie. Vous pouvez retirer votre offre si nécessaire.",
+    });
+  }
+
+  const note = String(req.body?.note || "").trim().slice(0, 280);
   neg.status = "rejected";
   neg.events.push({
     id: createUuid(),
     kind: "rejected",
     actor_username: req.user.username,
     amount: null,
+    note,
     created_at: new Date().toISOString(),
   });
+  const otherId = req.user.id === neg.buyer_id ? neg.seller_id : neg.buyer_id;
+  createNotification(
+    otherId,
+    "promotion",
+    `Offre refusée : ${neg.product_title}`,
+    `${req.user.username} a décliné la proposition.`,
+    "/negociations"
+  );
+  broadcastNegotiationUpdate(neg, "negotiation_rejected");
+  return res.json(serializeNegotiation(store, neg));
+});
+
+api.post("/negotiations/:id/withdraw/", requireAuth, (req, res) => {
+  const neg = store.negotiations.find(
+    (n) => n.id === req.params.id && n.buyer_id === req.user.id
+  );
+  if (!neg) return res.status(404).json({ detail: "Négociation introuvable." });
+  syncNegotiationExpiration(neg);
+  if (neg.status !== "open") {
+    return res.status(400).json({ detail: "Seule une négociation en attente peut être retirée." });
+  }
+  const note = String(req.body?.note || "").trim().slice(0, 280);
+  neg.status = "withdrawn";
+  neg.events.push({
+    id: createUuid(),
+    kind: "withdrawn",
+    actor_username: req.user.username,
+    amount: null,
+    note,
+    created_at: new Date().toISOString(),
+  });
+  createNotification(
+    neg.seller_id,
+    "promotion",
+    `Offre retirée : ${neg.product_title}`,
+    `${req.user.username} a retiré sa proposition.`,
+    "/negociations"
+  );
+  broadcastNegotiationUpdate(neg, "negotiation_withdrawn");
   return res.json(serializeNegotiation(store, neg));
 });
 
@@ -1699,12 +2642,72 @@ api.post("/negotiations/:id/counter/", requireAuth, (req, res) => {
   const neg = store.negotiations.find(
     (n) => n.id === req.params.id && (n.buyer_id === req.user.id || n.seller_id === req.user.id)
   );
-  if (!neg || neg.status !== "open") return res.status(400).json({ detail: "Négociation non modifiable." });
-  const amount = Number(req.body.amount);
-  if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ detail: "Montant invalide." });
-  if (neg.proposal_count >= (neg.max_proposals || 5)) {
-    return res.status(400).json({ detail: "Nombre maximum de propositions atteint." });
+  if (!neg) return res.status(404).json({ detail: "Négociation introuvable." });
+  syncNegotiationExpiration(neg);
+  if (neg.status !== "open") return res.status(400).json({ detail: "Négociation clôturée ou expirée." });
+
+  const proposals = neg.events.filter((e) => ["proposal", "counter_proposal"].includes(e.kind));
+  const latest = proposals.at(-1);
+  if (latest?.actor_username === req.user.username) {
+    return res.status(400).json({ detail: "C'est à l'autre partie de répondre avant une contre-offre." });
   }
+
+  if (neg.proposal_count >= (neg.max_proposals || 5)) {
+    return res.status(400).json({
+      detail: "Nombre maximum de 5 propositions atteint. Vous pouvez accepter ou refuser cette dernière offre.",
+    });
+  }
+
+  const amount = Number(req.body.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return res.status(400).json({ detail: "Montant invalide." });
+  }
+
+  const product = store.products.find((p) => p.id === neg.product_id);
+  const askingPrice = Number(neg.asking_price ?? product?.price ?? 0);
+  const latestAmount = Number(latest?.amount ?? 0);
+  const isBuyer = req.user.id === neg.buyer_id;
+
+  if (isBuyer) {
+    const buyerHistory = proposals
+      .filter((p) => p.actor_username === req.user.username)
+      .map((p) => Number(p.amount));
+    const lastBuyerOffer = buyerHistory.length ? buyerHistory.at(-1) : 0;
+    const platformMin = askingPrice > 1 ? Number((askingPrice * 0.6).toFixed(2)) : 0.01;
+    if (amount < platformMin) {
+      return res.status(400).json({
+        detail: `Offre trop basse : minimum autorisé ${platformMin.toFixed(2)} ${neg.currency}.`,
+      });
+    }
+    if (amount <= lastBuyerOffer) {
+      return res.status(400).json({
+        detail: `Votre contre-offre doit dépasser votre proposition précédente (${lastBuyerOffer.toFixed(2)} ${neg.currency}).`,
+      });
+    }
+    if (amount >= latestAmount) {
+      return res.status(400).json({
+        detail: `Votre montant atteint la proposition du vendeur (${latestAmount.toFixed(2)} ${neg.currency}) : cliquez directement sur Accepter.`,
+      });
+    }
+  } else {
+    const sellerHistory = proposals
+      .filter((p) => p.actor_username === req.user.username)
+      .map((p) => Number(p.amount));
+    const ceiling = sellerHistory.length ? sellerHistory.at(-1) : askingPrice;
+    if (amount <= latestAmount) {
+      return res.status(400).json({
+        detail: "Votre contre-offre est inférieure ou égale à l'offre acheteur : cliquez sur Accepter.",
+      });
+    }
+    if (amount >= ceiling) {
+      return res.status(400).json({
+        detail: `Votre contre-offre doit être inférieure à ${ceiling.toFixed(2)} ${neg.currency}.`,
+      });
+    }
+  }
+
+  const note = String(req.body?.note || "").trim().slice(0, 280);
+  const now = new Date().toISOString();
   neg.proposal_count += 1;
   neg.expires_at = new Date(Date.now() + 48 * 3600_000).toISOString();
   neg.events.push({
@@ -1712,8 +2715,44 @@ api.post("/negotiations/:id/counter/", requireAuth, (req, res) => {
     kind: "counter_proposal",
     actor_username: req.user.username,
     amount: amount.toFixed(2),
-    created_at: new Date().toISOString(),
+    note,
+    created_at: now,
   });
+
+  // If buyer counter meets seller auto_accept_price, finalize automatically!
+  if (isBuyer && product?.auto_accept_price != null && amount >= Number(product.auto_accept_price)) {
+    neg.status = "accepted";
+    neg.accepted_price = amount.toFixed(2);
+    neg.auto_accepted = true;
+    neg.reserved_until = new Date(Date.now() + 24 * 3600_000).toISOString();
+    neg.events.push({
+      id: createUuid(),
+      kind: "accepted",
+      actor_username: "Système (auto-accept)",
+      amount: amount.toFixed(2),
+      note: "Seuil d'acceptation automatique atteint.",
+      created_at: now,
+    });
+    createNotification(
+      neg.seller_id,
+      "promotion",
+      `Offre auto-acceptée : ${neg.product_title}`,
+      `${req.user.username} a proposé ${amount.toFixed(2)} ${neg.currency}.`,
+      "/negociations"
+    );
+    broadcastNegotiationUpdate(neg, "negotiation_accepted");
+    return res.json(serializeNegotiation(store, neg));
+  }
+
+  const otherId = isBuyer ? neg.seller_id : neg.buyer_id;
+  createNotification(
+    otherId,
+    "promotion",
+    `Contre-offre sur ${neg.product_title}`,
+    `${req.user.username} propose ${amount.toFixed(2)} ${neg.currency}.`,
+    "/negociations"
+  );
+  broadcastNegotiationUpdate(neg, "negotiation_countered");
   return res.json(serializeNegotiation(store, neg));
 });
 
@@ -1846,19 +2885,203 @@ api.get("/messaging/conversations/:id/messages/", requireAuth, (req, res) => {
   });
 });
 
-api.post("/messaging/conversations/:id/messages/", requireAuth, upload.single("voice"), (req, res) => {
+const ATTACHMENT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
+const ALLOWED_CHAT_IMAGE_MIMES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/heic",
+  "image/heif",
+]);
+const ALLOWED_CHAT_DOC_MIMES = new Set([
+  "application/pdf",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "text/plain",
+  "text/csv",
+]);
+const ALLOWED_CHAT_DOC_EXTS = new Set([
+  ".pdf",
+  ".doc",
+  ".docx",
+  ".xls",
+  ".xlsx",
+  ".ppt",
+  ".pptx",
+  ".txt",
+  ".csv",
+]);
+
+function signAttachmentId(attachmentId) {
+  return crypto.createHmac("sha256", ATTACHMENT_SECRET).update(attachmentId).digest("hex");
+}
+
+function verifyAttachmentSig(attachmentId, sig) {
+  if (!sig || typeof sig !== "string") return false;
+  const expected = signAttachmentId(attachmentId);
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function sanitizeAttachmentName(rawName, fallbackName) {
+  const base = path.basename(String(rawName || fallbackName)).replace(/[^\w.\- ()]/g, "_").trim();
+  return base || fallbackName;
+}
+
+function saveMessageAttachment(conversationId, file, kind) {
+  const id = createUuid();
+  const ext = path.extname(file.originalname || "").toLowerCase();
+  const safeName = sanitizeAttachmentName(
+    file.originalname,
+    kind === "image" ? "image.jpg" : kind === "voice" ? "vocal.webm" : "document.pdf"
+  );
+  const mimeType = file.mimetype || "application/octet-stream";
+  store.messageAttachments.set(id, {
+    id,
+    conversationId,
+    kind,
+    buffer: file.buffer,
+    mimeType,
+    originalName: safeName,
+    ext,
+    size: file.size || file.buffer.length,
+    createdAt: Date.now(),
+  });
+  const sig = signAttachmentId(id);
+  return {
+    id,
+    url: `/api/v1/messaging/attachments/${id}/?sig=${sig}`,
+    name: safeName,
+    mimeType,
+    size: file.size || file.buffer.length,
+  };
+}
+
+function validateChatUploadFiles(filesMap) {
+  const imageFile = filesMap?.image?.[0] || null;
+  const docFile = filesMap?.document?.[0] || null;
+  const voiceFile = filesMap?.voice?.[0] || null;
+
+  if (imageFile) {
+    const mime = String(imageFile.mimetype || "").toLowerCase();
+    const ext = path.extname(imageFile.originalname || "").toLowerCase();
+    const validExt = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif"].includes(ext);
+    if (!ALLOWED_CHAT_IMAGE_MIMES.has(mime) && !validExt) {
+      return { error: "Format d'image non pris en charge (JPEG, PNG, WebP ou GIF uniquement)." };
+    }
+    if (imageFile.buffer.length > 10 * 1024 * 1024) {
+      return { error: "L'image ne doit pas dépasser 10 Mo." };
+    }
+  }
+
+  if (docFile) {
+    const mime = String(docFile.mimetype || "").toLowerCase();
+    const ext = path.extname(docFile.originalname || "").toLowerCase();
+    const allowedByExt = mime === "application/octet-stream" && ALLOWED_CHAT_DOC_EXTS.has(ext);
+    if (!ALLOWED_CHAT_DOC_MIMES.has(mime) && !allowedByExt) {
+      return { error: "Format de document non autorisé (PDF, Word, Excel, PowerPoint, TXT ou CSV)." };
+    }
+    if (docFile.buffer.length > 15 * 1024 * 1024) {
+      return { error: "Le document ne doit pas dépasser 15 Mo." };
+    }
+  }
+
+  if (voiceFile) {
+    const mime = String(voiceFile.mimetype || "").toLowerCase();
+    if (!mime.startsWith("audio/") && mime !== "video/mp4" && mime !== "application/octet-stream") {
+      return { error: "Format audio non pris en charge." };
+    }
+    if (voiceFile.buffer.length > 12 * 1024 * 1024) {
+      return { error: "Le message vocal ne doit pas dépasser 12 Mo." };
+    }
+  }
+
+  return { imageFile, docFile, voiceFile };
+}
+
+api.get("/messaging/attachments/:id/", (req, res) => {
+  const att = store.messageAttachments.get(req.params.id);
+  if (!att) return res.status(404).json({ detail: "Pièce jointe introuvable." });
+
+  const hasValidSig = verifyAttachmentSig(att.id, req.query.sig);
+  const conv = store.conversations.find((c) => c.id === att.conversationId);
+  const hasParticipantAuth =
+    Boolean(req.user) && Boolean(conv?.participant_ids.includes(req.user.id));
+  if (!hasValidSig && !hasParticipantAuth) {
+    return res.status(403).json({ detail: "Accès refusé à cette pièce jointe." });
+  }
+
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "private, max-age=3600");
+  res.setHeader("Content-Type", att.mimeType || "application/octet-stream");
+  const isInlineSafe =
+    att.kind === "voice" ||
+    (att.kind === "image" &&
+      ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"].includes(
+        String(att.mimeType).toLowerCase()
+      ));
+  const disposition = isInlineSafe ? "inline" : "attachment";
+  const encodedName = encodeURIComponent(att.originalName);
+  res.setHeader(
+    "Content-Disposition",
+    `${disposition}; filename="${att.originalName}"; filename*=UTF-8''${encodedName}`
+  );
+  return res.send(att.buffer);
+});
+
+const chatUpload = upload.fields([
+  { name: "voice", maxCount: 1 },
+  { name: "image", maxCount: 1 },
+  { name: "document", maxCount: 1 },
+]);
+
+api.post("/messaging/conversations/:id/messages/", requireAuth, chatUpload, (req, res) => {
   const conv = store.conversations.find(
     (c) => c.id === req.params.id && c.participant_ids.includes(req.user.id)
   );
   if (!conv) return res.status(404).json({ detail: "Conversation introuvable." });
 
-  const content = String(req.body.content || "").trim();
-  let voiceUrl = req.body.voice_url || null;
-  if (req.file) {
-    const mime = req.file.mimetype || "audio/webm";
-    voiceUrl = `data:${mime};base64,${req.file.buffer.toString("base64")}`;
+  const validated = validateChatUploadFiles(req.files);
+  if (validated.error) {
+    return res.status(400).json({ detail: validated.error });
   }
-  if (!content && !voiceUrl && !req.body.image_url) {
+
+  const content = String(req.body.content || "").trim();
+  let imageUrl = req.body.image_url || null;
+  let voiceUrl = req.body.voice_url || null;
+  let documentUrl = req.body.document_url || null;
+  let documentName = req.body.document_name || null;
+  let documentMime = req.body.document_mime || null;
+  let documentSize = req.body.document_size ? Number(req.body.document_size) : null;
+  const attachmentIds = [];
+
+  if (validated.imageFile) {
+    const savedImg = saveMessageAttachment(conv.id, validated.imageFile, "image");
+    imageUrl = savedImg.url;
+    attachmentIds.push(savedImg.id);
+  }
+  if (validated.docFile) {
+    const savedDoc = saveMessageAttachment(conv.id, validated.docFile, "document");
+    documentUrl = savedDoc.url;
+    documentName = savedDoc.name;
+    documentMime = savedDoc.mimeType;
+    documentSize = savedDoc.size;
+    attachmentIds.push(savedDoc.id);
+  }
+  if (validated.voiceFile) {
+    const savedVoice = saveMessageAttachment(conv.id, validated.voiceFile, "voice");
+    voiceUrl = savedVoice.url;
+    attachmentIds.push(savedVoice.id);
+  }
+
+  if (!content && !voiceUrl && !imageUrl && !documentUrl) {
     return res.status(400).json({ detail: "Message vide." });
   }
 
@@ -1869,8 +3092,13 @@ api.post("/messaging/conversations/:id/messages/", requireAuth, upload.single("v
     sender_id: req.user.id,
     sender_username: req.user.username,
     content,
-    image_url: req.body.image_url || null,
+    image_url: imageUrl,
     voice_url: voiceUrl,
+    document_url: documentUrl,
+    document_name: documentName,
+    document_mime: documentMime,
+    document_size: documentSize,
+    attachment_ids: attachmentIds,
     location_lat: req.body.location_lat ?? null,
     location_lng: req.body.location_lng ?? null,
     is_read: false,
@@ -1888,11 +3116,14 @@ api.post("/messaging/conversations/:id/messages/", requireAuth, upload.single("v
   broadcastToConversation(conv.id, serialized);
   const otherId = conv.participant_ids.find((id) => id !== req.user.id);
   if (otherId) {
+    const previewBody =
+      content ||
+      (documentName ? `Document : ${documentName}` : imageUrl ? "Photo reçue" : "Message vocal");
     createNotification(
       otherId,
       "new_message",
       `Message de ${req.user.username}`,
-      content || "Message vocal",
+      previewBody,
       `/messages/${conv.id}`
     );
   }
@@ -1930,6 +3161,13 @@ api.delete("/messaging/conversations/:id/messages/", requireAuth, (req, res) => 
     msg.content = "Ce message a été supprimé";
     msg.image_url = null;
     msg.voice_url = null;
+    msg.document_url = null;
+    msg.document_name = null;
+    msg.document_mime = null;
+    msg.document_size = null;
+    for (const attId of msg.attachment_ids || []) {
+      store.messageAttachments.delete(attId);
+    }
     broadcastToConversation(msg.conversation_id, {
       type: "message_deleted",
       scope: "all",
@@ -2060,9 +3298,81 @@ api.get("/notifications/preferences/", requireAuth, (req, res) => {
 
 api.patch("/notifications/preferences/", requireAuth, (req, res) => {
   const cur = getNotificationPreferences(req.user.id);
-  const updated = { ...cur, ...req.body };
+  const allowedKeys = Object.keys(DEFAULT_NOTIFICATION_PREFERENCES);
+  const updated = { ...cur };
+  for (const key of allowedKeys) {
+    if (typeof req.body?.[key] === "boolean") {
+      updated[key] = req.body[key];
+    }
+  }
   store.notificationPreferences.set(req.user.id, updated);
   return res.json(updated);
+});
+
+api.get("/notifications/push-tokens/status/", requireAuth, (req, res) => {
+  const prefs = getNotificationPreferences(req.user.id);
+  return res.json(getUserPushStatus(store, req.user.id, prefs));
+});
+
+api.post("/notifications/push-tokens/", requireAuth, (req, res) => {
+  const result = registerUserPushToken(store, req.user.id, {
+    token: req.body?.token,
+    platform: req.body?.platform,
+    device_name: req.body?.device_name,
+  });
+  if (!result.ok) {
+    return res.status(400).json({ detail: result.error });
+  }
+  const prefs = getNotificationPreferences(req.user.id);
+  return res.status(201).json({
+    detail: "Appareil enregistré pour les notifications push.",
+    ...getUserPushStatus(store, req.user.id, prefs),
+  });
+});
+
+api.delete("/notifications/push-tokens/", requireAuth, (req, res) => {
+  const token = req.body?.token || req.query?.token || "";
+  const removed = removeUserPushToken(store, req.user.id, token);
+  const prefs = getNotificationPreferences(req.user.id);
+  return res.json({
+    removed,
+    ...getUserPushStatus(store, req.user.id, prefs),
+  });
+});
+
+api.post("/notifications/push-tokens/test/", requireAuth, pushTestRateLimiter, async (req, res) => {
+  const prefs = getNotificationPreferences(req.user.id);
+  const entries = store.pushTokens.get(req.user.id) || [];
+  if (!entries.length) {
+    return res.status(400).json({
+      detail: "Aucun appareil enregistré pour recevoir des notifications push.",
+    });
+  }
+  const note = {
+    id: createUuid(),
+    user_id: req.user.id,
+    notification_type: "account_security",
+    title: "Test Mall Push",
+    body: "Les notifications push fonctionnent correctement sur cet appareil.",
+    link_path: "/notifications",
+    is_read: false,
+    created_at: new Date().toISOString(),
+  };
+  store.notifications.unshift(note);
+  const unreadCount = store.notifications.filter((n) => n.user_id === req.user.id && !n.is_read).length;
+  const delivery = await dispatchPushForNotification(
+    store,
+    note,
+    { ...prefs, push_enabled: true },
+    unreadCount
+  );
+  return res.json({
+    detail:
+      delivery?.sent > 0
+        ? "Notification de test envoyée à votre appareil."
+        : "Notification ajoutée à votre centre d'alertes (vérifiez la connexion Expo Push sur un appareil physique).",
+    delivery,
+  });
 });
 
 // --- Moderation ---
@@ -2089,12 +3399,37 @@ api.post("/moderation/reports/", requireAuth, (req, res) => {
 api.post("/moderation/reports/:id/decide/", requireStaff, (req, res) => {
   const report = store.productReports.find((r) => r.id === req.params.id);
   if (!report) return res.status(404).json({ detail: "Signalement introuvable." });
-  const decision = req.body.decision;
-  report.status = decision === "reject" ? "rejected" : decision;
-  if (decision === "valid") {
-    const product = store.products.find((p) => p.id === report.product_id);
-    if (product) product.is_suspended = true;
+  const decision = String(req.body.decision || "").trim();
+  const reason = String(req.body.reason || "").trim();
+  if (!["under_review", "valid", "reject"].includes(decision)) {
+    return res.status(400).json({ detail: "Décision de modération invalide." });
   }
+  report.status = decision === "reject" ? "rejected" : decision;
+  report.review_notes = reason;
+  report.reviewed_by = req.user.username;
+  report.reviewed_at = new Date().toISOString();
+
+  const product = store.products.find((p) => p.id === report.product_id);
+  if (decision === "valid" && product) {
+    product.is_suspended = true;
+    product.moderation_reason = reason || "Signalement confirmé par l'équipe de modération.";
+    createNotification(
+      product.seller_id,
+      "listing_moderation",
+      "Annonce suspendue suite à un signalement",
+      `${product.title}${reason ? ` — ${reason}` : ""}`,
+      `/produit/${product.id}`
+    );
+  }
+
+  recordAdminAudit(req, {
+    action: `product_report_${report.status}`,
+    target_type: "report",
+    target_id: report.id,
+    target_label: product?.title || report.product_id,
+    reason: reason || report.status,
+  });
+
   return res.json(serializeProductReport(store, report));
 });
 
@@ -2112,7 +3447,9 @@ api.post("/moderation/disputes/", requireAuth, (req, res) => {
   const sellerId = item?.seller_id || null;
   order.status = "disputed";
   const now = new Date().toISOString();
-  const evidenceUrls = Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [];
+  const evidenceUrls = (Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [])
+    .map((u) => sanitizeSafeMediaUrl(u))
+    .filter(Boolean);
   const dispute = {
     id: createUuid(),
     order_id: order.id,
@@ -2158,9 +3495,47 @@ api.post("/moderation/disputes/", requireAuth, (req, res) => {
 api.post("/moderation/disputes/:id/review/", requireStaff, (req, res) => {
   const dispute = store.disputes.find((d) => d.id === req.params.id);
   if (!dispute) return res.status(404).json({ detail: "Litige introuvable." });
-  dispute.status = req.body.status || dispute.status;
-  dispute.resolution = String(req.body.resolution || "").trim();
-  dispute.review_notes = dispute.resolution;
+
+  const allowedStatuses = new Set([
+    "open",
+    "waiting_seller",
+    "waiting_buyer",
+    "under_review",
+    "resolved",
+    "rejected",
+    "closed",
+  ]);
+  const nextStatus = String(req.body.status || dispute.status).trim();
+  if (!allowedStatuses.has(nextStatus)) {
+    return res.status(400).json({ detail: "Statut de litige invalide." });
+  }
+  const resolution = String(req.body.resolution || "").trim();
+  if (["resolved", "rejected", "closed"].includes(nextStatus) && resolution.length < 3) {
+    return res.status(400).json({ detail: "Saisissez une justification claire (min. 3 caractères)." });
+  }
+
+  dispute.status = nextStatus;
+  dispute.resolution = resolution;
+  dispute.review_notes = resolution;
+
+  const order = store.orders.find((o) => o.id === dispute.order_id);
+  const refundAction = String(req.body.refund_action || "").trim();
+  if (refundAction === "full" && order) {
+    dispute.refund_status = "refunded";
+    dispute.refund_amount = order.total_amount;
+    order.status = "refunded";
+  } else if (refundAction === "partial" && order) {
+    const partial = Number(req.body.refund_amount);
+    if (!Number.isFinite(partial) || partial <= 0 || partial > Number(order.total_amount)) {
+      return res.status(400).json({ detail: "Montant de remboursement partiel invalide." });
+    }
+    dispute.refund_status = "refunded";
+    dispute.refund_amount = partial.toFixed(2);
+    order.status = "refunded";
+  } else if (nextStatus === "rejected" && order && order.status === "disputed") {
+    order.status = "delivered";
+  }
+
   if (["resolved", "rejected"].includes(dispute.status)) {
     dispute.appeal_allowed = true;
     dispute.appeal_deadline = new Date(Date.now() + 7 * 86400_000).toISOString();
@@ -2174,6 +3549,26 @@ api.post("/moderation/disputes/:id/review/", requireStaff, (req, res) => {
     evidence: [],
     created_at: new Date().toISOString(),
   });
+
+  for (const uid of [dispute.raised_by_id, dispute.seller_id].filter(Boolean)) {
+    createNotification(
+      uid,
+      "dispute_update",
+      `Décision sur le litige #${String(dispute.order_id).slice(0, 8)}`,
+      dispute.resolution || `Statut : ${dispute.status}`,
+      "/litiges"
+    );
+  }
+
+  recordAdminAudit(req, {
+    action: "dispute_review",
+    target_type: "dispute",
+    target_id: dispute.id,
+    target_label: `Litige #${String(dispute.order_id).slice(0, 8)}`,
+    reason: dispute.resolution || nextStatus,
+    metadata: { status: nextStatus, refund_action: refundAction || "none" },
+  });
+
   return res.json(serializeDispute(store, dispute));
 });
 
@@ -2184,7 +3579,9 @@ api.post("/moderation/disputes/:id/reply/", requireAuth, (req, res) => {
       (d.raised_by_id === req.user.id || d.seller_id === req.user.id || req.user.is_staff)
   );
   if (!dispute) return res.status(404).json({ detail: "Litige introuvable." });
-  const evidenceUrls = Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [];
+  const evidenceUrls = (Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [])
+    .map((u) => sanitizeSafeMediaUrl(u))
+    .filter(Boolean);
   dispute.messages.push({
     id: createUuid(),
     kind: "reply",
@@ -2204,7 +3601,9 @@ api.post("/moderation/disputes/:id/appeal/", requireAuth, (req, res) => {
   if (!dispute) return res.status(404).json({ detail: "Litige introuvable." });
   dispute.status = "under_review";
   dispute.appeal_allowed = false;
-  const evidenceUrls = Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [];
+  const evidenceUrls = (Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [])
+    .map((u) => sanitizeSafeMediaUrl(u))
+    .filter(Boolean);
   dispute.messages.push({
     id: createUuid(),
     kind: "appeal",
@@ -2242,15 +3641,76 @@ api.post("/moderation/message-reports/", requireAuth, (req, res) => {
 api.post("/moderation/message-reports/:id/review/", requireStaff, (req, res) => {
   const report = store.messageReports.find((r) => r.id === req.params.id);
   if (!report) return res.status(404).json({ detail: "Signalement introuvable." });
-  report.status = req.body.status || report.status;
+  const allowedStatuses = new Set(["new", "under_review", "valid", "rejected", "closed"]);
+  const nextStatus = String(req.body.status || report.status).trim();
+  if (!allowedStatuses.has(nextStatus)) {
+    return res.status(400).json({ detail: "Statut de signalement invalide." });
+  }
+  report.status = nextStatus;
   report.review_notes = String(req.body.review_notes || "").trim();
+
+  if (req.body.delete_message) {
+    const msg = store.messages.find((m) => m.id === report.message_id);
+    if (msg) msg.is_deleted_for_all = true;
+  }
+
+  recordAdminAudit(req, {
+    action: "message_report_review",
+    target_type: "message_report",
+    target_id: report.id,
+    target_label: `Message #${String(report.message_id).slice(0, 8)}`,
+    reason: report.review_notes || nextStatus,
+    metadata: { status: nextStatus, deleted_message: Boolean(req.body.delete_message) },
+  });
+
   return res.json(serializeMessageReport(store, report));
 });
 
 api.post("/moderation/accounts/:id/suspension/", requireStaff, (req, res) => {
   const target = store.users.find((u) => u.id === req.params.id);
   if (!target) return res.status(404).json({ detail: "Compte introuvable." });
-  target.is_suspended = Boolean(req.body.suspended);
+
+  const suspend = Boolean(req.body.suspended);
+  const reason = String(req.body.reason || "").trim();
+
+  if (target.id === req.user.id && suspend) {
+    return res.status(400).json({ detail: "Vous ne pouvez pas suspendre votre propre compte administrateur." });
+  }
+  if (target.is_staff && suspend) {
+    return res.status(400).json({ detail: "Retirez d'abord les droits administrateur avant de suspendre ce compte." });
+  }
+  if (suspend && reason.length < 3) {
+    return res.status(400).json({ detail: "Un motif de suspension (min. 3 caractères) est obligatoire." });
+  }
+
+  target.is_suspended = suspend;
+  if (suspend) {
+    target.suspension_reason = reason;
+    target.suspended_at = new Date().toISOString();
+    target.suspended_by = req.user.username;
+    target.token_version = (target.token_version || 1) + 1;
+    closeUserWebSockets(target.id);
+  } else {
+    target.suspension_reason = "";
+    target.suspended_at = null;
+    target.suspended_by = "";
+    createNotification(
+      target.id,
+      "account_security",
+      "Compte réactivé",
+      reason || "Votre compte Mall a été réactivé par l'équipe de modération.",
+      "/parametres"
+    );
+  }
+
+  recordAdminAudit(req, {
+    action: suspend ? "user_suspend" : "user_unsuspend",
+    target_type: "user",
+    target_id: target.id,
+    target_label: `@${target.username}`,
+    reason: reason || (suspend ? "Suspension" : "Réactivation"),
+  });
+
   return res.json({ account: serializeUser(store, target, false) });
 });
 
@@ -2359,23 +3819,75 @@ api.post("/seller-verification/admin/verification-requests/:id/review/", require
   const verReq = store.verificationRequests.find((r) => r.id === req.params.id);
   if (!verReq) return res.status(404).json({ detail: "Demande introuvable." });
   const { decision, notes = "", rejection_reason = "", seller_message = "" } = req.body;
+  if (!["approve", "reject", "request_more_info"].includes(decision)) {
+    return res.status(400).json({ detail: "Décision de vérification invalide." });
+  }
+  const cleanNotes = String(notes || "").trim();
+  const cleanReject = String(rejection_reason || cleanNotes).trim();
+  const cleanMsg = String(seller_message || cleanNotes).trim();
+
+  if (decision === "reject" && cleanReject.length < 3) {
+    return res.status(400).json({ detail: "Indiquez un motif de refus clair (min. 3 caractères)." });
+  }
+  if (decision === "request_more_info" && cleanMsg.length < 3) {
+    return res.status(400).json({ detail: "Précisez les informations complémentaires attendues." });
+  }
+
+  verReq.reviewed_by = req.user.username;
+  verReq.reviewed_at = new Date().toISOString();
+
   if (decision === "approve") {
     verReq.status = "approved";
-    store.certifications.push({
-      id: createUuid(),
-      user_id: verReq.user_id,
-      level: verReq.target_level,
-      is_active: true,
-      expires_at: null,
-      granted_at: new Date().toISOString(),
-    });
+    const alreadyGranted = store.certifications.some(
+      (c) => c.user_id === verReq.user_id && c.level === verReq.target_level && c.is_active
+    );
+    if (!alreadyGranted) {
+      store.certifications.push({
+        id: createUuid(),
+        user_id: verReq.user_id,
+        level: verReq.target_level,
+        is_active: true,
+        expires_at: null,
+        granted_at: new Date().toISOString(),
+      });
+    }
+    createNotification(
+      verReq.user_id,
+      "verification",
+      "Vérification vendeur approuvée",
+      "Votre badge de certification est maintenant visible sur votre profil.",
+      "/vendeur"
+    );
   } else if (decision === "reject") {
     verReq.status = "rejected";
-    verReq.rejection_reason = rejection_reason || notes;
+    verReq.rejection_reason = cleanReject;
+    createNotification(
+      verReq.user_id,
+      "verification",
+      "Demande de vérification refusée",
+      cleanReject,
+      "/vendeur"
+    );
   } else {
     verReq.status = "needs_more_info";
-    verReq.seller_message = seller_message || notes;
+    verReq.seller_message = cleanMsg;
+    createNotification(
+      verReq.user_id,
+      "verification",
+      "Informations complémentaires requises",
+      cleanMsg,
+      "/vendeur"
+    );
   }
+
+  recordAdminAudit(req, {
+    action: `verification_${decision}`,
+    target_type: "verification",
+    target_id: verReq.id,
+    target_label: `${verReq.target_level} (${verReq.verification_type})`,
+    reason: cleanReject || cleanMsg || "Vérification approuvée",
+  });
+
   return res.json(serializeVerificationRequest(store, verReq));
 });
 
@@ -2385,22 +3897,45 @@ api.get("/seller-verification/documents/:id/download/", requireAuth, (req, res) 
   if (doc.user_id !== req.user.id && !req.user.is_staff) {
     return res.status(403).json({ detail: "Accès interdit." });
   }
-  res.setHeader("Content-Type", doc.mimetype);
-  res.setHeader("Content-Disposition", `attachment; filename="${doc.originalname}"`);
+  const safeName = sanitizeAttachmentName(doc.originalname, `justificatif-${doc.id}`);
+  res.setHeader("Content-Type", doc.mimetype || "application/octet-stream");
+  res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
   return res.send(doc.buffer);
 });
+
+// --- Admin Back-Office Router ---
+api.use(
+  "/admin",
+  createAdminRouter({
+    store,
+    createUuid,
+    requireStaff,
+    serializeProductList,
+    serializeOrder,
+    createNotification,
+    closeUserWebSockets,
+    recordAdminAudit,
+  })
+);
 
 // --- Analytics ---
 api.get("/analytics/stats/", requireStaff, (_req, res) => {
   const thirtyDaysAgo = Date.now() - 30 * 86400_000;
   const sellersWithListings = new Set(store.products.map((p) => p.seller_id));
   const sellerUsers = store.users.filter((u) => sellersWithListings.has(u.id));
+  const ratePct = Number(store.platformSettings?.commission_rate_percent ?? 5);
   const byStatus = {};
   const gmvByCurrency = {};
+  const commissionsByCurrency = {};
   for (const o of store.orders) {
     byStatus[o.status] = (byStatus[o.status] || 0) + 1;
-    if (o.status !== "cancelled") {
-      gmvByCurrency[o.currency] = (gmvByCurrency[o.currency] || 0) + Number(o.total_amount);
+    if (!["cancelled", "refunded"].includes(o.status)) {
+      const amt = Number(o.total_amount || 0);
+      gmvByCurrency[o.currency] = Number(((gmvByCurrency[o.currency] || 0) + amt).toFixed(2));
+      commissionsByCurrency[o.currency] = Number(
+        ((commissionsByCurrency[o.currency] || 0) + amt * (ratePct / 100)).toFixed(2)
+      );
     }
   }
   const catCounts = new Map();
@@ -2448,7 +3983,7 @@ api.get("/analytics/stats/", requireStaff, (_req, res) => {
     },
     revenue: {
       gmv_by_currency: gmvByCurrency,
-      commissions_by_currency: {},
+      commissions_by_currency: commissionsByCurrency,
     },
     top_categories,
   });
@@ -2581,26 +4116,99 @@ api.get("/analytics/seller/", requireAuth, (req, res) => {
   });
 });
 
-// --- AI / Visual Assistants (disabled cleanly unless configured) ---
+// --- AI / Visual Assistants ---
 api.get("/buyer-assistant/config/", (_req, res) => {
-  return res.json({ enabled: Boolean(process.env.BUYER_ASSISTANT_PROVIDER) });
+  return res.json({ enabled: isAiConfigured() || Boolean(process.env.BUYER_ASSISTANT_PROVIDER) });
 });
-api.post("/buyer-assistant/search/", (_req, res) => {
-  return res.status(503).json({ detail: "Assistant acheteur non configuré." });
+
+api.post("/buyer-assistant/search/", async (req, res) => {
+  const message = String(req.body?.message || "").trim();
+  if (!message) {
+    return res.status(400).json({ detail: "Décrivez ce que vous recherchez." });
+  }
+  try {
+    const result = await runBuyerAssistantSearch(store, {
+      message,
+      item_type: String(req.body?.item_type || "").trim(),
+      max_price: req.body?.max_price,
+      currency: String(req.body?.currency || "").trim(),
+      city: String(req.body?.city || "").trim(),
+    });
+    return res.json(result);
+  } catch (err) {
+    return res.status(err.statusCode || 502).json({
+      detail: err.message || "L'assistant d'achat est momentanément indisponible.",
+    });
+  }
 });
 
 api.get("/visual-search/config/", (_req, res) => {
-  return res.json({ enabled: Boolean(process.env.VISUAL_SEARCH_PROVIDER) });
+  return res.json({ enabled: isAiConfigured() || Boolean(process.env.VISUAL_SEARCH_PROVIDER) });
 });
-api.post("/visual-search/search/", (_req, res) => {
-  return res.status(503).json({ detail: "Recherche visuelle non configurée." });
+
+api.post("/visual-search/search/", upload.single("image"), async (req, res) => {
+  if (!req.file?.buffer) {
+    return res.status(400).json({ detail: "Sélectionnez une image à analyser." });
+  }
+  try {
+    const result = await runVisualSearch(store, {
+      buffer: req.file.buffer,
+      mimeType: req.file.mimetype || "image/jpeg",
+    });
+    return res.json(result);
+  } catch (err) {
+    return res.status(err.statusCode || 502).json({
+      detail: err.message || "La recherche par photo est momentanément indisponible.",
+    });
+  }
 });
 
 api.get("/seller-assistant/config/", (_req, res) => {
-  return res.json({ enabled: Boolean(process.env.SELLER_ASSISTANT_PROVIDER) });
+  return res.json({ enabled: isAiConfigured() || Boolean(process.env.SELLER_ASSISTANT_PROVIDER) });
 });
-api.post("/seller-assistant/suggestions/", requireAuth, (_req, res) => {
-  return res.status(503).json({ detail: "Assistant vendeur non configuré." });
+
+api.post("/seller-assistant/suggestions/", requireAuth, upload.array("images", 3), async (req, res) => {
+  const rawUrls = req.body?.image_urls;
+  let imageUrls = [];
+  if (Array.isArray(rawUrls)) {
+    imageUrls = rawUrls;
+  } else if (typeof rawUrls === "string" && rawUrls.trim()) {
+    try {
+      const parsed = JSON.parse(rawUrls);
+      if (Array.isArray(parsed)) imageUrls = parsed;
+    } catch {
+      imageUrls = [rawUrls];
+    }
+  }
+  const imageFiles = Array.isArray(req.files) ? req.files : [];
+  const notes = String(req.body?.notes || "").trim();
+  const title = String(req.body?.title || "").trim();
+  const description = String(req.body?.description || "").trim();
+
+  if (!imageFiles.length && !imageUrls.length && !notes && !title && !description) {
+    return res.status(400).json({
+      detail: "Ajoutez au moins une photo ou une courte description pour générer votre annonce.",
+    });
+  }
+
+  try {
+    const suggestions = await runSellerListingSuggestions(store, {
+      imageFiles,
+      imageUrls,
+      notes,
+      itemType: String(req.body?.item_type || "").trim(),
+      title,
+      description,
+      categoryId: req.body?.category_id || null,
+      currency: String(req.body?.currency || "").trim(),
+      price: String(req.body?.price || "").trim(),
+    });
+    return res.json(suggestions);
+  } catch (err) {
+    return res.status(err.statusCode || 502).json({
+      detail: err.message || "L'assistant d'annonce est momentanément indisponible.",
+    });
+  }
 });
 
 // Catch-all JSON 404 for unmatched API calls
@@ -2648,6 +4256,40 @@ async function startServer() {
 
   server.on("upgrade", (request, socket, head) => {
     const reqUrl = new URL(request.url, `http://${request.headers.host || "localhost"}`);
+
+    if (/^\/ws\/negotiations\/?$/.test(reqUrl.pathname)) {
+      const token = reqUrl.searchParams.get("token");
+      const payload = verifyJwt(token);
+      const wsUser = payload
+        ? store.users.find((u) => u.id === payload.user_id && !u.is_suspended && u.is_active !== false)
+        : null;
+      if (
+        !payload ||
+        payload.token_type !== "access" ||
+        !wsUser ||
+        (payload.token_version || 1) !== (wsUser.token_version || 1)
+      ) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        const uid = String(payload.user_id);
+        ws.userId = payload.user_id;
+        if (!wsNegotiationUsers.has(uid)) wsNegotiationUsers.set(uid, new Set());
+        wsNegotiationUsers.get(uid).add(ws);
+
+        ws.on("close", () => {
+          const room = wsNegotiationUsers.get(uid);
+          if (room) {
+            room.delete(ws);
+            if (room.size === 0) wsNegotiationUsers.delete(uid);
+          }
+        });
+      });
+      return;
+    }
+
     const match = reqUrl.pathname.match(/^\/ws\/messaging\/([^/]+)\/?$/);
     if (!match) {
       socket.destroy();
@@ -2657,7 +4299,15 @@ async function startServer() {
     const conversationId = match[1];
     const token = reqUrl.searchParams.get("token");
     const payload = verifyJwt(token);
-    if (!payload || payload.token_type !== "access") {
+    const wsChatUser = payload
+      ? store.users.find((u) => u.id === payload.user_id && !u.is_suspended && u.is_active !== false)
+      : null;
+    if (
+      !payload ||
+      payload.token_type !== "access" ||
+      !wsChatUser ||
+      (payload.token_version || 1) !== (wsChatUser.token_version || 1)
+    ) {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();
       return;

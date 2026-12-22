@@ -44,10 +44,14 @@ export async function submitProductReport(payload: {
   });
 }
 
-export async function decideProductReport(id: string, decision: "valid" | "reject" | "under_review") {
+export async function decideProductReport(
+  id: string,
+  decision: "valid" | "reject" | "under_review",
+  reason?: string
+) {
   return request<ProductReport>(`/moderation/reports/${id}/decide/`, {
     method: "POST",
-    body: { decision },
+    body: { decision, reason: reason || "" },
   });
 }
 
@@ -81,7 +85,15 @@ export async function appealDispute(id: string, payload: { body: string; evidenc
   });
 }
 
-export async function reviewDispute(id: string, payload: { status: string; resolution: string }) {
+export async function reviewDispute(
+  id: string,
+  payload: {
+    status: string;
+    resolution: string;
+    refund_action?: "none" | "full" | "partial";
+    refund_amount?: string;
+  }
+) {
   return request<Dispute>(`/moderation/disputes/${id}/review/`, {
     method: "POST",
     body: payload,
@@ -105,7 +117,7 @@ export async function submitMessageReport(payload: {
 
 export async function reviewMessageReport(
   id: string,
-  payload: { status: string; review_notes: string }
+  payload: { status: string; review_notes: string; delete_message?: boolean }
 ) {
   return request<MessageReport>(`/moderation/message-reports/${id}/review/`, {
     method: "POST",
@@ -113,9 +125,13 @@ export async function reviewMessageReport(
   });
 }
 
-export async function toggleAccountSuspension(accountId: string, suspended: boolean) {
+export async function toggleAccountSuspension(
+  accountId: string,
+  suspended: boolean,
+  reason: string
+) {
   return request<{ account: unknown }>(`/moderation/accounts/${accountId}/suspension/`, {
     method: "POST",
-    body: { suspended },
+    body: { suspended, reason },
   });
 }

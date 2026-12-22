@@ -85,7 +85,7 @@ export default function TermsPage() {
             </TermsSection>
 
             <TermsSection id="remise" title="5. Remise, livraison et services" t={t}>
-              <p>Le mode proposé est précisé dans l’annonce. L’acheteur et le vendeur conviennent des détails pratiques par messagerie. Pour une livraison, le vendeur en organise les modalités; pour une remise en main propre, les deux parties conviennent du lieu et du moment. Vérifiez l’article ou la prestation et réglez le vendeur au moment convenu.</p>
+              <p>Le mode proposé est précisé dans l’annonce. L’acheteur et le vendeur conviennent des détails pratiques par messagerie. Pour une livraison, le vendeur en organise les modalités; pour une remise à la boutique, les deux parties conviennent du lieu et du moment. Vérifiez l’article ou la prestation et réglez le vendeur au moment convenu.</p>
               <p>Une adresse de livraison n’est demandée que lorsqu’elle est nécessaire à la commande. Fournissez des informations exactes et utilisez-les uniquement pour cette commande. Les parties autorisées à la traiter peuvent y accéder afin d’organiser la livraison.</p>
               <p>Une annonce de service n’est pas achetable dans le panier. Avant toute réservation, convenez directement avec le prestataire du contenu de la prestation, du tarif, des disponibilités, du lieu et des modalités de paiement.</p>
             </TermsSection>

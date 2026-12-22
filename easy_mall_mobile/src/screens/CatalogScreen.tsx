@@ -21,7 +21,6 @@ import {
   fetchCategories,
   fetchFavorites,
   fetchProducts,
-  fetchVisualSearchConfig,
   runVisualSearch,
   toggleFavorite,
   type CatalogQuery,
@@ -71,7 +70,7 @@ export function CatalogScreen() {
   const [totalCount, setTotalCount] = useState(0);
   const [hasNext, setHasNext] = useState(false);
   const [favIds, setFavIds] = useState<Set<string>>(new Set());
-  const [visualEnabled, setVisualEnabled] = useState(false);
+  const [visualMeta, setVisualMeta] = useState<{ label?: string; keywords?: string[] } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,15 +81,13 @@ export function CatalogScreen() {
 
   useEffect(() => {
     if (route.params?.initialQuery) {
+      setVisualMeta(null);
       setQuery((prev) => ({ ...prev, ...route.params?.initialQuery, page: 1 }));
     }
   }, [route.params?.initialQuery]);
 
   useEffect(() => {
     fetchCategories().then(setCategories).catch(() => {});
-    fetchVisualSearchConfig()
-      .then((res) => setVisualEnabled(Boolean(res.enabled)))
-      .catch(() => {});
   }, []);
 
   const loadProducts = useCallback(
@@ -140,15 +137,11 @@ export function CatalogScreen() {
   }
 
   async function handleVisualSearch() {
-    if (!visualEnabled) {
-      Alert.alert(
-        "Recherche visuelle",
-        "La recherche visuelle par image n'est pas configurée sur ce serveur."
-      );
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert("Accès requis", "Autorisez l'accès aux photos pour rechercher par image.");
       return;
     }
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) return;
     const picked = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ["images"],
       quality: 0.8,
@@ -162,11 +155,16 @@ export function CatalogScreen() {
       type: asset.mimeType || "image/jpeg",
     } as unknown as Blob);
     setLoading(true);
+    setError(null);
     try {
       const res = await runVisualSearch(formData);
       setProducts(res.results || []);
       setTotalCount((res.results || []).length);
       setHasNext(false);
+      setVisualMeta({
+        label: res.detected_label || "",
+        keywords: res.keywords || [],
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Recherche visuelle indisponible.");
     } finally {
@@ -193,7 +191,13 @@ export function CatalogScreen() {
     }
   }
 
+  function clearVisualSearch() {
+    setVisualMeta(null);
+    loadProducts(1, false);
+  }
+
   function resetFilters() {
+    setVisualMeta(null);
     setQuery({
       search: "",
       category: "",
@@ -307,12 +311,21 @@ export function CatalogScreen() {
 
         <View style={styles.metaBar}>
           <Text style={[styles.countText, { color: t.textMuted }]}>
-            {totalCount} annonce{totalCount > 1 ? "s" : ""}
+            {visualMeta
+              ? `Photo : ${visualMeta.label || "résultats"} (${totalCount})`
+              : `${totalCount} annonce${totalCount > 1 ? "s" : ""}`}
           </Text>
           <View style={{ flexDirection: "row", gap: 14 }}>
+            {visualMeta ? (
+              <TouchableOpacity onPress={clearVisualSearch}>
+                <Text style={{ fontSize: 12, fontWeight: "700", color: t.danger }}>
+                  Tout afficher
+                </Text>
+              </TouchableOpacity>
+            ) : null}
             <TouchableOpacity onPress={() => navigation.navigate("BuyerAssistant")}>
               <Text style={{ fontSize: 12, fontWeight: "700", color: t.accent }}>
-                Assistant IA
+                Assistant d&apos;achat
               </Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={() => setSaveModalVisible(true)}>

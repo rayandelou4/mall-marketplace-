@@ -1,7 +1,11 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import Constants from "expo-constants";
+
+const extraConfig = Constants.expoConfig?.extra as { apiUrl?: string } | undefined;
 
 const DEFAULT_API_BASE = (
   process.env.EXPO_PUBLIC_API_URL ||
+  extraConfig?.apiUrl ||
   "https://ais-dev-mdeu2vcjvqa2z5dvsbb4hs-762273118549.europe-west1.run.app"
 ).replace(/\/+$/, "");
 
