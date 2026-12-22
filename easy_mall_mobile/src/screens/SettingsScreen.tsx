@@ -891,41 +891,43 @@ export function SettingsScreen() {
             </View>
           ) : null}
 
-          <View style={[styles.card, { backgroundColor: t.cardBg, borderColor: t.border }]}>
-            <Text style={[styles.title, { color: t.textPrimary }]}>Serveur Backend API</Text>
-            <InputField
-              label="URL du backend"
-              value={apiUrl}
-              onChangeText={setApiUrl}
-              autoCapitalize="none"
-              helperText="Ex. https://...run.app ou http://10.0.2.2:3000 (émulateur Android)"
-            />
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              <View style={{ flex: 1 }}>
-                <PrimaryButton
-                  title="Appliquer"
-                  small
-                  onPress={async () => {
-                    const updated = await setApiBaseOrigin(apiUrl);
-                    setApiUrl(updated);
-                    Alert.alert("Serveur mis à jour", updated);
-                  }}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <PrimaryButton
-                  title="Par défaut"
-                  variant="outline"
-                  small
-                  onPress={async () => {
-                    const updated = await setApiBaseOrigin("");
-                    setApiUrl(updated);
-                    Alert.alert("Réinitialisé", updated);
-                  }}
-                />
+          {__DEV__ ? (
+            <View style={[styles.card, { backgroundColor: t.cardBg, borderColor: t.border }]}>
+              <Text style={[styles.title, { color: t.textPrimary }]}>Serveur Backend API</Text>
+              <InputField
+                label="URL du backend"
+                value={apiUrl}
+                onChangeText={setApiUrl}
+                autoCapitalize="none"
+                helperText="Ex. https://...run.app ou http://10.0.2.2:3000 (émulateur Android)"
+              />
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <PrimaryButton
+                    title="Appliquer"
+                    small
+                    onPress={async () => {
+                      const updated = await setApiBaseOrigin(apiUrl);
+                      setApiUrl(updated);
+                      Alert.alert("Serveur mis à jour", updated);
+                    }}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <PrimaryButton
+                    title="Par défaut"
+                    variant="outline"
+                    small
+                    onPress={async () => {
+                      const updated = await setApiBaseOrigin("");
+                      setApiUrl(updated);
+                      Alert.alert("Réinitialisé", updated);
+                    }}
+                  />
+                </View>
               </View>
             </View>
-          </View>
+          ) : null}
         </>
       ) : null}
     </ScrollView>

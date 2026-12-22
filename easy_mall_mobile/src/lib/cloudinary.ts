@@ -1,20 +1,26 @@
+import Constants from "expo-constants";
 import { fetchAuthConfigApi } from "../api/auth";
 import { getAccessToken, getApiBaseOrigin, getApiV1Base } from "./apiClient";
 
-const DEFAULT_CLOUDINARY_CLOUD = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME || "f63hzbo5";
-const DEFAULT_CLOUDINARY_UPLOAD_PRESET =
-  process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET || "easy_mall_unsigned";
+const extraConfig = Constants.expoConfig?.extra as
+  | { cloudinaryCloudName?: string; cloudinaryUploadPreset?: string }
+  | undefined;
+
+const ENV_CLOUDINARY_CLOUD =
+  process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME || extraConfig?.cloudinaryCloudName || "";
+const ENV_CLOUDINARY_UPLOAD_PRESET =
+  process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET || extraConfig?.cloudinaryUploadPreset || "";
+
+const DEFAULT_CLOUDINARY_CLOUD = ENV_CLOUDINARY_CLOUD || "f63hzbo5";
+const DEFAULT_CLOUDINARY_UPLOAD_PRESET = ENV_CLOUDINARY_UPLOAD_PRESET || "easy_mall_unsigned";
 
 let cachedMediaCfg: { cloudName: string; uploadPreset: string } | null = null;
 
 async function resolveCloudinaryConfig(): Promise<{ cloudName: string; uploadPreset: string }> {
-  if (
-    process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME &&
-    process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET
-  ) {
+  if (ENV_CLOUDINARY_CLOUD && ENV_CLOUDINARY_UPLOAD_PRESET) {
     return {
-      cloudName: process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME,
-      uploadPreset: process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET,
+      cloudName: ENV_CLOUDINARY_CLOUD,
+      uploadPreset: ENV_CLOUDINARY_UPLOAD_PRESET,
     };
   }
   if (cachedMediaCfg) return cachedMediaCfg;

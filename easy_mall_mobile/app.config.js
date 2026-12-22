@@ -13,42 +13,26 @@ module.exports = ({ config }) => {
   const iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || "";
   const reversedGoogleScheme = getReversedGoogleIosScheme(iosClientId);
 
+  const baseSchemes = Array.isArray(base.scheme)
+    ? base.scheme
+    : base.scheme
+      ? [base.scheme]
+      : ["mall"];
+  const androidPackage = base.android?.package || "cd.mall.mobile";
+
   const schemes = Array.from(
     new Set(
       [
-        ...(Array.isArray(base.scheme) ? base.scheme : base.scheme ? [base.scheme] : ["mall"]),
-        base.android?.package || "cd.mall.mobile",
+        "mall",
+        ...baseSchemes.filter((s) => s && s !== androidPackage),
         reversedGoogleScheme,
       ].filter(Boolean)
     )
   );
 
-  const existingUrlTypes = Array.isArray(base.ios?.infoPlist?.CFBundleURLTypes)
-    ? base.ios.infoPlist.CFBundleURLTypes
-    : [];
-
-  const mergedUrlSchemes = Array.from(
-    new Set([
-      ...schemes,
-      ...(base.ios?.bundleIdentifier ? [base.ios.bundleIdentifier] : []),
-    ])
-  );
-
   return {
     ...base,
     scheme: schemes,
-    ios: {
-      ...base.ios,
-      infoPlist: {
-        ...base.ios?.infoPlist,
-        CFBundleURLTypes: [
-          ...existingUrlTypes,
-          {
-            CFBundleURLSchemes: mergedUrlSchemes,
-          },
-        ],
-      },
-    },
     extra: {
       ...base.extra,
       ...(process.env.EXPO_PUBLIC_EAS_PROJECT_ID
@@ -61,6 +45,7 @@ module.exports = ({ config }) => {
         : {}),
       apiUrl:
         process.env.EXPO_PUBLIC_API_URL ||
+        base.extra?.apiUrl ||
         "https://ais-dev-mdeu2vcjvqa2z5dvsbb4hs-762273118549.europe-west1.run.app",
       cloudinaryCloudName: process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME || "f63hzbo5",
       cloudinaryUploadPreset:

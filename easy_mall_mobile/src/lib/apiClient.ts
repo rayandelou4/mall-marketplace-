@@ -22,7 +22,7 @@ export async function initApiClient(): Promise<{ baseUrl: string; refresh: strin
     AsyncStorage.getItem(API_URL_STORAGE_KEY).catch(() => null),
     AsyncStorage.getItem(REFRESH_STORAGE_KEY).catch(() => null),
   ]);
-  if (savedUrl) {
+  if (__DEV__ && savedUrl) {
     configuredBaseUrl = savedUrl.replace(/\/+$/, "");
   }
   refreshTokenCache = savedRefresh;
