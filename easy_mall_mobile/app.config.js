@@ -1,5 +1,3 @@
-const appJson = require("./app.json");
-
 function getReversedGoogleIosScheme(iosClientId) {
   if (!iosClientId || typeof iosClientId !== "string") return null;
   const trimmed = iosClientId.trim();
@@ -11,7 +9,7 @@ function getReversedGoogleIosScheme(iosClientId) {
 }
 
 module.exports = ({ config }) => {
-  const base = appJson.expo || config || {};
+  const base = config || {};
   const iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || "";
   const reversedGoogleScheme = getReversedGoogleIosScheme(iosClientId);
 
