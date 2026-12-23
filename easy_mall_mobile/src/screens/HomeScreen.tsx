@@ -81,8 +81,10 @@ export function HomeScreen() {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
+    setLoadError(null);
     try {
       const [cats, rec, srv, pop] = await Promise.all([
         fetchCategories(),
@@ -90,16 +92,22 @@ export function HomeScreen() {
         fetchProducts({ item_type: "service", page_size: 6 }),
         fetchProducts({ ordering: "-views_count", page_size: 6 }),
       ]);
-      setCategories(cats);
-      setRecentProducts(rec.results || []);
-      setServices(srv.results || []);
-      setPopular(pop.results || []);
+      setCategories(Array.isArray(cats) ? cats : []);
+      setRecentProducts(Array.isArray(rec?.results) ? rec.results : []);
+      setServices(Array.isArray(srv?.results) ? srv.results : []);
+      setPopular(Array.isArray(pop?.results) ? pop.results : []);
       if (isAuthenticated) {
         const favs = await fetchFavorites().catch(() => []);
-        setFavIds(new Set(favs.map((f) => f.product)));
+        setFavIds(new Set((Array.isArray(favs) ? favs : []).map((f) => f.product)));
       } else {
         setFavIds(new Set());
       }
+    } catch (err) {
+      setLoadError(
+        err instanceof Error
+          ? err.message
+          : "Impossible de charger les données. Vérifiez votre connexion."
+      );
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -258,6 +266,32 @@ export function HomeScreen() {
         <LoadingState />
       ) : (
         <>
+          {loadError ? (
+            <View
+              style={[
+                styles.errorBanner,
+                { backgroundColor: t.cardBg, borderColor: t.borderStrong },
+              ]}
+            >
+              <Ionicons name="cloud-offline-outline" size={20} color={t.accent} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.errorTitle, { color: t.textPrimary }]}>
+                  Connexion au serveur impossible
+                </Text>
+                <Text style={[styles.errorText, { color: t.textMuted }]}>{loadError}</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  setLoading(true);
+                  loadData();
+                }}
+                style={[styles.retryBtn, { backgroundColor: t.accent }]}
+              >
+                <Text style={styles.retryBtnText}>Réessayer</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
           {/* Categories */}
           <SectionHeader
             eyebrow="Catégories"
@@ -490,6 +524,23 @@ const styles = StyleSheet.create({
   },
   assistantTitle: { fontSize: 14, fontWeight: "700" },
   assistantSub: { fontSize: 12, marginTop: 2 },
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 12,
+    marginBottom: 18,
+  },
+  errorTitle: { fontSize: 13, fontWeight: "700" },
+  errorText: { fontSize: 12, lineHeight: 17, marginTop: 2 },
+  retryBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  retryBtnText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
   catRow: { flexDirection: "row", gap: 8 },
   catChip: {
     flexDirection: "row",

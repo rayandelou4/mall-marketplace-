@@ -40,16 +40,26 @@ function buildQuery(params: CatalogQuery): string {
   return str ? `?${str}` : "";
 }
 
-export async function fetchCategories() {
-  return request<Category[]>("/catalog/categories/", { skipAuth: true });
+export async function fetchCategories(): Promise<Category[]> {
+  const data = await request<unknown>("/catalog/categories/", { skipAuth: true });
+  if (Array.isArray(data)) return data as Category[];
+  if (data && typeof data === "object" && Array.isArray((data as { results?: unknown }).results)) {
+    return (data as { results: Category[] }).results;
+  }
+  return [];
 }
 
-export async function fetchProducts(params: CatalogQuery = {}) {
-  return request<PaginatedResponse<Product>>(`/catalog/products/${buildQuery(params)}`);
+export async function fetchProducts(params: CatalogQuery = {}): Promise<PaginatedResponse<Product>> {
+  const data = await request<PaginatedResponse<Product>>(`/catalog/products/${buildQuery(params)}`);
+  if (data && typeof data === "object" && Array.isArray(data.results)) {
+    return data;
+  }
+  return { count: 0, next: null, previous: null, results: [] };
 }
 
-export async function fetchMyProducts() {
-  return request<Product[]>("/catalog/products/mine/");
+export async function fetchMyProducts(): Promise<Product[]> {
+  const data = await request<unknown>("/catalog/products/mine/");
+  return Array.isArray(data) ? (data as Product[]) : [];
 }
 
 export async function fetchProductDetail(id: string) {
@@ -113,8 +123,9 @@ export async function toggleFavorite(id: string) {
   );
 }
 
-export async function fetchFavorites() {
-  return request<Favorite[]>("/catalog/favorites/");
+export async function fetchFavorites(): Promise<Favorite[]> {
+  const data = await request<unknown>("/catalog/favorites/");
+  return Array.isArray(data) ? (data as Favorite[]) : [];
 }
 
 export async function updateFavoriteTargetPrice(id: string, targetPrice: string | null) {
@@ -128,8 +139,9 @@ export async function removeFavorite(id: string) {
   return request<void>(`/catalog/favorites/${id}/`, { method: "DELETE" });
 }
 
-export async function fetchSellerFavorites() {
-  return request<SellerFavorite[]>("/catalog/seller-favorites/");
+export async function fetchSellerFavorites(): Promise<SellerFavorite[]> {
+  const data = await request<unknown>("/catalog/seller-favorites/");
+  return Array.isArray(data) ? (data as SellerFavorite[]) : [];
 }
 
 export async function followSeller(sellerId: string) {
@@ -143,8 +155,9 @@ export async function unfollowSeller(id: string) {
   return request<void>(`/catalog/seller-favorites/${id}/`, { method: "DELETE" });
 }
 
-export async function fetchSavedSearches() {
-  return request<SavedSearch[]>("/catalog/saved-searches/");
+export async function fetchSavedSearches(): Promise<SavedSearch[]> {
+  const data = await request<unknown>("/catalog/saved-searches/");
+  return Array.isArray(data) ? (data as SavedSearch[]) : [];
 }
 
 export async function createSavedSearch(name: string, queryParams: Record<string, unknown>) {

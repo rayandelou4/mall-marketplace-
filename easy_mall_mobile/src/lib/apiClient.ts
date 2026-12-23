@@ -140,7 +140,7 @@ export async function request<T = unknown>(
   const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
 
   const buildHeaders = (token: string | null): Record<string, string> => {
-    const out: Record<string, string> = { ...headers };
+    const out: Record<string, string> = { Accept: "application/json", ...headers };
     if (!isFormData && body !== undefined && !out["Content-Type"]) {
       out["Content-Type"] = "application/json";
     }
@@ -175,12 +175,43 @@ export async function request<T = unknown>(
     return undefined as T;
   }
 
+  const contentType = (response.headers.get("content-type") || "").toLowerCase();
+  const responseUrl = response.url || "";
   const text = await response.text();
+  const trimmed = text.trim();
+  const looksLikeHtml =
+    contentType.includes("text/html") ||
+    responseUrl.includes("__cookie_check") ||
+    /^<!doctype html|^<html/i.test(trimmed);
+
+  if (looksLikeHtml) {
+    const message = responseUrl.includes("__cookie_check")
+      ? "Le serveur de prévisualisation exige une session navigateur (cookie_check). Publiez l'application ou utilisez une URL backend publique."
+      : "Le serveur backend a renvoyé une page HTML au lieu de données JSON. Vérifiez l'URL de l'API.";
+    const err = new Error(message) as Error & {
+      status?: number;
+      data?: unknown;
+      isHtmlResponse?: boolean;
+    };
+    err.status = response.status;
+    err.isHtmlResponse = true;
+    throw err;
+  }
+
   let data: unknown = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = text;
+  if (trimmed) {
+    try {
+      data = JSON.parse(trimmed);
+    } catch {
+      if (response.ok) {
+        const err = new Error(
+          "Réponse invalide du serveur backend (format JSON attendu)."
+        ) as Error & { status?: number };
+        err.status = response.status;
+        throw err;
+      }
+      data = trimmed;
+    }
   }
 
   if (!response.ok) {
