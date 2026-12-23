@@ -46,7 +46,7 @@ module.exports = ({ config }) => {
       apiUrl:
         process.env.EXPO_PUBLIC_API_URL ||
         base.extra?.apiUrl ||
-        "https://ais-dev-mdeu2vcjvqa2z5dvsbb4hs-762273118549.europe-west1.run.app",
+        "https://mall-marketplace.ai.studio",
       cloudinaryCloudName: process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME || "f63hzbo5",
       cloudinaryUploadPreset:
         process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET || "easy_mall_unsigned",
