@@ -83,6 +83,7 @@ const NotificationsPage = lazyWithRetry(() => import("./pages/NotificationsPage"
 const SignupAddressPage = lazyWithRetry(() => import("./pages/SignupAddressPage"));
 const HelpPage = lazyWithRetry(() => import("./pages/HelpPage"));
 const TermsPage = lazyWithRetry(() => import("./pages/TermsPage"));
+const SubscriptionsPage = lazyWithRetry(() => import("./pages/SubscriptionsPage"));
 
 function AppRoutes() {
   const { bootstrapping } = useAuth();
@@ -128,6 +129,7 @@ function AppRoutes() {
           <Route path="/profil/:username/catalogue" element={<SellerCatalogPage />} />
           <Route path="/catalogue-vendeurs" element={<SellerCatalogPage />} />
           <Route path="/parametres" element={<SettingsPage />} />
+          <Route path="/abonnements" element={<SubscriptionsPage />} />
           <Route path="/aide" element={<HelpPage />} />
           <Route path="/conditions" element={<TermsPage />} />
         </Routes>

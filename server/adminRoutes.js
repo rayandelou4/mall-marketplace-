@@ -2,22 +2,38 @@ import express from "express";
 
 const rateBuckets = new Map();
 
-export function createRateLimiter({ keyPrefix, windowMs, max }) {
+export function createRateLimiter({ keyPrefix, windowMs, max, keyFn = null }) {
   return (req, res, next) => {
-    const actor = req.user?.id || req.ip || req.socket?.remoteAddress || "anon";
-    const key = `${keyPrefix}:${actor}`;
+    const actor = keyFn
+      ? keyFn(req)
+      : req.user?.id || req.ip || req.socket?.remoteAddress || "anon";
+    const key = `${keyPrefix}:${String(actor || "anon").slice(0, 200)}`;
     const now = Date.now();
     const hits = (rateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
     if (hits.length >= max) {
+      rateBuckets.set(key, hits);
+      const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - hits[0])) / 1000));
+      res.setHeader("Retry-After", String(retryAfterSec));
       return res.status(429).json({
         detail: "Trop de requêtes effectuées rapidement. Patientez quelques instants avant de réessayer.",
       });
     }
     hits.push(now);
     rateBuckets.set(key, hits);
-    if (rateBuckets.size > 2000) {
-      const oldestKey = rateBuckets.keys().next().value;
-      if (oldestKey) rateBuckets.delete(oldestKey);
+    if (rateBuckets.size > 5000) {
+      for (const [k, timestamps] of rateBuckets.entries()) {
+        if (!timestamps.length || now - timestamps[timestamps.length - 1] > 30 * 60_000) {
+          rateBuckets.delete(k);
+        }
+      }
+      if (rateBuckets.size > 5000) {
+        for (const [k, timestamps] of rateBuckets.entries()) {
+          if (timestamps.length < max) {
+            rateBuckets.delete(k);
+            if (rateBuckets.size <= 4500) break;
+          }
+        }
+      }
     }
     return next();
   };
@@ -572,8 +588,10 @@ export function createAdminRouter({
       for (const item of items) {
         const product = store.products.find((p) => p.id === item.product_id);
         if (product && product.item_type === "product") {
-          if (item.variant_label && product.variants?.length) {
-            const v = product.variants.find((vt) => vt.label === item.variant_label);
+          if ((item.variant_id || item.variant_label) && product.variants?.length) {
+            const v = item.variant_id
+              ? product.variants.find((vt) => vt.id === item.variant_id)
+              : product.variants.find((vt) => vt.label === item.variant_label);
             if (v) v.stock_quantity += item.quantity;
             product.stock_quantity = product.variants.reduce((s, vt) => s + vt.stock_quantity, 0);
           } else {

@@ -43,10 +43,23 @@ export function getWsBaseOrigin(): string {
 
 export async function setApiBaseOrigin(url: string): Promise<string> {
   const normalized = url.trim().replace(/\/+$/, "");
-  configuredBaseUrl = normalized || DEFAULT_API_BASE;
   if (normalized) {
+    let parsed: URL;
+    try {
+      parsed = new URL(normalized);
+    } catch {
+      throw new Error("URL de serveur invalide.");
+    }
+    if (!__DEV__ && parsed.protocol !== "https:") {
+      throw new Error("Seules les connexions HTTPS sont autorisées en production.");
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      throw new Error("Protocole de serveur non pris en charge.");
+    }
+    configuredBaseUrl = parsed.origin;
     await AsyncStorage.setItem(API_URL_STORAGE_KEY, configuredBaseUrl);
   } else {
+    configuredBaseUrl = DEFAULT_API_BASE;
     await AsyncStorage.removeItem(API_URL_STORAGE_KEY);
   }
   return configuredBaseUrl;
@@ -97,7 +110,10 @@ async function refreshAccessToken(): Promise<string | null> {
           return null;
         }
         const data = await res.json();
-        accessToken = data.access || null;
+        await setSessionTokens({
+          access: data.access || null,
+          ...(data.refresh ? { refresh: data.refresh } : {}),
+        });
         return accessToken;
       } catch {
         return null;

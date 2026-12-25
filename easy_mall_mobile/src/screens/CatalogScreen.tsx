@@ -78,6 +78,7 @@ export function CatalogScreen() {
   const [saveModalVisible, setSaveModalVisible] = useState(false);
   const [saveName, setSaveName] = useState("");
   const [savingSearch, setSavingSearch] = useState(false);
+  const lastVisualTriggerRef = React.useRef<number | undefined>(undefined);
 
   useEffect(() => {
     if (route.params?.initialQuery) {
@@ -136,7 +137,7 @@ export function CatalogScreen() {
     }
   }
 
-  async function handleVisualSearch() {
+  const handleVisualSearch = useCallback(async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
       Alert.alert("Accès requis", "Autorisez l'accès aux photos pour rechercher par image.");
@@ -170,7 +171,15 @@ export function CatalogScreen() {
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    const trigger = route.params?.visualSearchTrigger;
+    if (trigger && trigger !== lastVisualTriggerRef.current) {
+      lastVisualTriggerRef.current = trigger;
+      handleVisualSearch();
+    }
+  }, [route.params?.visualSearchTrigger, handleVisualSearch]);
 
   async function handleSaveSearch() {
     if (!isAuthenticated) {
@@ -244,9 +253,10 @@ export function CatalogScreen() {
 
           <TouchableOpacity
             onPress={handleVisualSearch}
-            style={[styles.squareBtn, { backgroundColor: t.cardAltBg, borderColor: t.border, borderWidth: 1 }]}
+            accessibilityLabel="Recherche par image"
+            style={[styles.squareBtn, { backgroundColor: t.accentSoft, borderColor: t.border, borderWidth: 1 }]}
           >
-            <Ionicons name="camera-outline" size={20} color={t.textPrimary} />
+            <Ionicons name="camera-outline" size={20} color={t.accent} />
           </TouchableOpacity>
         </View>
 

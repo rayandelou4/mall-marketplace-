@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { CONDITION_LABELS, PRICE_UNIT_LABELS } from "./store.js";
 import { getPublicLocationDisplay } from "./auth.js";
+import { getSellerBadgeMeta, isProductBoosted, isSellerSponsored } from "./subscriptions.js";
 
 export function paginate(items, pageParam = 1, pageSize = 20, reqUrl = "") {
   const page = Math.max(1, Number(pageParam) || 1);
@@ -105,6 +106,10 @@ export function serializeProductList(store, product) {
         : null,
     status: product.status,
     moderation_status: product.moderation_status,
+    hidden_by_quota: Boolean(product.hidden_by_quota),
+    is_boosted: isProductBoosted(store, product.id),
+    is_sponsored: isProductBoosted(store, product.id) || isSellerSponsored(store, product.seller_id),
+    seller_badge: getSellerBadgeMeta(store, product.seller_id),
     created_at: product.created_at,
   };
 }
@@ -210,10 +215,14 @@ export function computeCheckoutQuote(store, user, rawItems = [], pointsToRedeem 
         ? rawNeg
         : null;
 
-    const quantity = Math.max(1, Number(raw.quantity) || 1);
-    const baseUnitPrice = negotiation ? Number(negotiation.accepted_price) : Number(product?.price ?? raw.unit_price ?? 0);
-    const baseShipping = product?.sale_method === "pickup" ? 0 : Number(product?.shipping_cost ?? raw.shipping_cost ?? 0);
-    if (product?.currency) currency = product.currency;
+    const rawQty = Number(raw.quantity);
+    const quantity = Number.isInteger(rawQty) && rawQty >= 1 ? Math.min(rawQty, 9999) : 1;
+    if (!product) {
+      throw Object.assign(new Error("Un article du panier est introuvable."), { statusCode: 400 });
+    }
+    const baseUnitPrice = negotiation ? Number(negotiation.accepted_price) : Number(product.price || 0);
+    const baseShipping = product.sale_method === "pickup" ? 0 : Number(product.shipping_cost || 0);
+    if (product.currency) currency = product.currency;
 
     let appliedPromo = null;
     let bestUnitPrice = baseUnitPrice;

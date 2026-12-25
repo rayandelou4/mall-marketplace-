@@ -218,7 +218,14 @@ export async function dispatchPushForNotification(store, note, prefs, unreadCoun
 
   const channelId = getNotificationChannelId(note.notification_type);
   const title = String(note.title || "Mall").slice(0, 120);
-  const body = String(note.body || "").slice(0, 240);
+  const sensitiveTypes = new Set(["new_message", "dispute_update", "verification"]);
+  const body = sensitiveTypes.has(note.notification_type)
+    ? note.notification_type === "new_message"
+      ? "Ouvrez Mall pour lire ce message privé."
+      : note.notification_type === "dispute_update"
+        ? "Une mise à jour est disponible dans vos litiges Mall."
+        : "Une mise à jour concernant votre vérification vendeur est disponible."
+    : String(note.body || "").slice(0, 240);
 
   const messages = entries
     .filter((entry) => isValidExpoPushToken(entry.token))

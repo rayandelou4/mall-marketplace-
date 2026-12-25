@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Image,
   RefreshControl,
@@ -16,6 +16,7 @@ import type { CompositeNavigationProp } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { fetchCategories, fetchFavorites, fetchProducts, toggleFavorite } from "../api/catalog";
 import { ProductCard } from "../components/ProductCard";
+import { SubscriptionBanner } from "../components/SubscriptionBanner";
 import { LoadingState, SectionHeader, StatusBadge } from "../components/FormControls";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
@@ -67,7 +68,7 @@ const FAQS = [
 ];
 
 export function HomeScreen() {
-  const { t } = useTheme();
+  const { t, theme, toggleTheme } = useTheme();
   const { isAuthenticated } = useAuth();
   const { totalItems } = useCart();
   const navigation = useNavigation<HomeNav>();
@@ -76,6 +77,7 @@ export function HomeScreen() {
   const [recentProducts, setRecentProducts] = useState<Product[]>([]);
   const [services, setServices] = useState<Product[]>([]);
   const [popular, setPopular] = useState<Product[]>([]);
+  const [allPublished, setAllPublished] = useState<Product[]>([]);
   const [favIds, setFavIds] = useState<Set<string>>(new Set());
   const [searchText, setSearchText] = useState("");
   const [openFaq, setOpenFaq] = useState<number | null>(0);
@@ -86,16 +88,23 @@ export function HomeScreen() {
   const loadData = useCallback(async () => {
     setLoadError(null);
     try {
-      const [cats, rec, srv, pop] = await Promise.all([
+      const [cats, rec, srv, pop, all] = await Promise.all([
         fetchCategories(),
-        fetchProducts({ item_type: "product", page_size: 8 }),
-        fetchProducts({ item_type: "service", page_size: 6 }),
-        fetchProducts({ ordering: "-views_count", page_size: 6 }),
+        fetchProducts({ item_type: "product", page_size: 12 }),
+        fetchProducts({ item_type: "service", page_size: 10 }),
+        fetchProducts({ ordering: "-views_count", page_size: 10 }),
+        fetchProducts({ ordering: "-created_at", page_size: 60 }).catch(() => ({
+          count: 0,
+          next: null,
+          previous: null,
+          results: [] as Product[],
+        })),
       ]);
       setCategories(Array.isArray(cats) ? cats : []);
       setRecentProducts(Array.isArray(rec?.results) ? rec.results : []);
       setServices(Array.isArray(srv?.results) ? srv.results : []);
       setPopular(Array.isArray(pop?.results) ? pop.results : []);
+      setAllPublished(Array.isArray(all?.results) ? all.results : []);
       if (isAuthenticated) {
         const favs = await fetchFavorites().catch(() => []);
         setFavIds(new Set((Array.isArray(favs) ? favs : []).map((f) => f.product)));
@@ -142,6 +151,64 @@ export function HomeScreen() {
     });
   }
 
+  const categorySections = useMemo(() => {
+    const byCategory = new Map<
+      string,
+      { id: string; name: string; categoryType: "product" | "service" | "both"; items: Product[] }
+    >();
+    const seenIds = new Set<string>();
+    const pool = [...allPublished, ...recentProducts, ...services, ...popular];
+
+    pool.forEach((product) => {
+      if (!product?.id || seenIds.has(product.id)) return;
+      seenIds.add(product.id);
+      const rawKey = product.category || product.category_name;
+      if (!rawKey) return;
+      const key = String(rawKey);
+      if (!byCategory.has(key)) {
+        byCategory.set(key, {
+          id: product.category ? String(product.category) : "",
+          name: product.category_name || "Autres annonces",
+          categoryType: product.item_type === "service" ? "service" : "product",
+          items: [],
+        });
+      }
+      byCategory.get(key)!.items.push(product);
+    });
+
+    const ordered: Array<{
+      id: string;
+      name: string;
+      categoryType: "product" | "service" | "both";
+      items: Product[];
+    }> = [];
+    const usedKeys = new Set<string>();
+
+    categories.forEach((cat) => {
+      const idKey = String(cat.id);
+      const nameKey = String(cat.name || "");
+      const matchKey = byCategory.has(idKey) ? idKey : byCategory.has(nameKey) ? nameKey : null;
+      if (matchKey) {
+        const bucket = byCategory.get(matchKey)!;
+        ordered.push({
+          id: cat.id,
+          name: cat.name,
+          categoryType: cat.category_type || bucket.categoryType,
+          items: bucket.items,
+        });
+        usedKeys.add(matchKey);
+      }
+    });
+
+    byCategory.forEach((bucket, key) => {
+      if (!usedKeys.has(key) && bucket.items.length > 0) {
+        ordered.push(bucket);
+      }
+    });
+
+    return ordered;
+  }, [allPublished, recentProducts, services, popular, categories]);
+
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: t.pageBg }]}
@@ -159,36 +226,63 @@ export function HomeScreen() {
     >
       {/* Top Bar */}
       <View style={styles.topRow}>
-        <View>
-          <Text style={[styles.brand, { color: t.accent }]}>Mall</Text>
-          <Text style={[styles.brandSub, { color: t.textMuted }]}>Marketplace locale RDC</Text>
+        <View style={styles.brandLockup}>
+          <Image
+            source={require("../../assets/logo.png")}
+            style={styles.brandLogo}
+            resizeMode="contain"
+          />
+          <View>
+            <Text style={[styles.brand, { color: t.accent }]}>Mall</Text>
+            <Text style={[styles.brandSub, { color: t.textMuted }]}>Marketplace locale RDC</Text>
+          </View>
         </View>
         <View style={styles.topIcons}>
+          <TouchableOpacity
+            onPress={toggleTheme}
+            accessibilityLabel={theme === "dark" ? "Passer en mode clair" : "Passer en mode sombre"}
+            style={[styles.iconActionBtn, { backgroundColor: t.cardBg, borderColor: t.border }]}
+          >
+            <Ionicons
+              name={theme === "dark" ? "sunny" : "moon"}
+              size={19}
+              color={theme === "dark" ? "#FBBF24" : t.textPrimary}
+            />
+            <Text style={[styles.iconActionLabel, { color: t.textSecondary }]}>
+              {theme === "dark" ? "Clair" : "Sombre"}
+            </Text>
+          </TouchableOpacity>
           <TouchableOpacity
             onPress={() =>
               isAuthenticated
                 ? navigation.navigate("Notifications")
                 : navigation.navigate("Auth", { initialTab: "login" })
             }
-            style={[styles.iconBtn, { backgroundColor: t.cardBg, borderColor: t.border }]}
+            accessibilityLabel="Notifications"
+            style={[styles.iconActionBtn, { backgroundColor: t.cardBg, borderColor: t.border }]}
           >
-            <Ionicons name="notifications-outline" size={20} color={t.textPrimary} />
+            <Ionicons name="notifications-outline" size={19} color={t.textPrimary} />
+            <Text style={[styles.iconActionLabel, { color: t.textSecondary }]}>Alertes</Text>
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => navigation.navigate("Cart")}
-            style={[styles.iconBtn, { backgroundColor: t.cardBg, borderColor: t.border }]}
+            accessibilityLabel="Panier"
+            style={[styles.iconActionBtn, { backgroundColor: t.cardBg, borderColor: t.border }]}
           >
-            <Ionicons name="cart-outline" size={20} color={t.textPrimary} />
-            {totalItems > 0 ? (
-              <View style={[styles.cartBadge, { backgroundColor: t.accent }]}>
-                <Text style={styles.cartBadgeText}>{totalItems > 99 ? "99+" : totalItems}</Text>
-              </View>
-            ) : null}
+            <View style={{ position: "relative" }}>
+              <Ionicons name="bag-handle-outline" size={19} color={t.textPrimary} />
+              {totalItems > 0 ? (
+                <View style={[styles.cartBadge, { backgroundColor: t.accent }]}>
+                  <Text style={styles.cartBadgeText}>{totalItems > 99 ? "99+" : totalItems}</Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={[styles.iconActionLabel, { color: t.textSecondary }]}>Panier</Text>
           </TouchableOpacity>
         </View>
       </View>
 
-      {/* Search Bar */}
+      {/* Search Bar with inline Camera visual search trigger */}
       <View style={[styles.searchBox, { backgroundColor: t.cardBg, borderColor: t.borderStrong }]}>
         <Ionicons name="search" size={18} color={t.textMuted} />
         <TextInput
@@ -205,6 +299,82 @@ export function HomeScreen() {
             <Ionicons name="close-circle" size={18} color={t.textMuted} />
           </TouchableOpacity>
         ) : null}
+        <TouchableOpacity
+          onPress={() =>
+            navigation.navigate("CatalogTab", { visualSearchTrigger: Date.now() })
+          }
+          accessibilityLabel="Recherche par image"
+          style={[styles.cameraInlineBtn, { backgroundColor: t.accentSoft }]}
+        >
+          <Ionicons name="camera-outline" size={18} color={t.accent} />
+        </TouchableOpacity>
+      </View>
+
+      {/* Quick Actions Strip — classy icon above label */}
+      <View style={styles.quickRow}>
+        {[
+          {
+            label: "Catalogue",
+            icon: "grid" as const,
+            color: t.accent,
+            bg: t.accentSoft,
+            onPress: () => navigation.navigate("CatalogTab"),
+          },
+          {
+            label: "Vendre",
+            icon: "add-circle" as const,
+            color: t.success,
+            bg: t.successBg,
+            onPress: () =>
+              isAuthenticated
+                ? navigation.navigate("SellTab")
+                : navigation.navigate("Auth", { initialTab: "login" }),
+          },
+          {
+            label: "Favoris",
+            icon: "heart" as const,
+            color: t.danger,
+            bg: t.dangerBg,
+            onPress: () =>
+              isAuthenticated
+                ? navigation.navigate("Favorites")
+                : navigation.navigate("Auth", { initialTab: "login" }),
+          },
+          {
+            label: "Assistant",
+            icon: "sparkles" as const,
+            color: t.warning,
+            bg: t.warningBg,
+            onPress: () => navigation.navigate("BuyerAssistant"),
+          },
+          {
+            label: "Par photo",
+            icon: "camera" as const,
+            color: t.textPrimary,
+            bg: t.cardAltBg,
+            onPress: () =>
+              navigation.navigate("CatalogTab", { visualSearchTrigger: Date.now() }),
+          },
+        ].map((item) => (
+          <TouchableOpacity
+            key={item.label}
+            activeOpacity={0.82}
+            onPress={item.onPress}
+            style={styles.quickItem}
+          >
+            <View
+              style={[
+                styles.quickIconBox,
+                { backgroundColor: item.bg, borderColor: t.border },
+              ]}
+            >
+              <Ionicons name={item.icon} size={21} color={item.color} />
+            </View>
+            <Text style={[styles.quickLabel, { color: t.textSecondary }]} numberOfLines={1}>
+              {item.label}
+            </Text>
+          </TouchableOpacity>
+        ))}
       </View>
 
       {/* Hero Carousel */}
@@ -292,6 +462,8 @@ export function HomeScreen() {
             </View>
           ) : null}
 
+          <SubscriptionBanner />
+
           {/* Categories */}
           <SectionHeader
             eyebrow="Catégories"
@@ -350,28 +522,39 @@ export function HomeScreen() {
             </View>
           </ScrollView>
 
-          {/* Recent Products Grid */}
-          <SectionHeader
-            eyebrow="Nouveautés"
-            title="Produits récents"
-            actionLabel="Voir plus"
-            onAction={() =>
-              navigation.navigate("CatalogTab", { initialQuery: { item_type: "product" } })
-            }
-          />
-          <View style={styles.grid}>
-            {recentProducts.map((p) => (
-              <ProductCard
-                key={p.id}
-                product={p}
-                isFavorited={favIds.has(p.id)}
-                onToggleFavorite={() => handleToggleFavorite(p.id)}
-                onPress={() => navigation.navigate("ProductDetail", { productId: p.id })}
+          {/* Recent Products horizontal rail */}
+          {recentProducts.length > 0 ? (
+            <>
+              <SectionHeader
+                eyebrow="Nouveautés"
+                title="Produits récents"
+                actionLabel="Voir plus"
+                onAction={() =>
+                  navigation.navigate("CatalogTab", { initialQuery: { item_type: "product" } })
+                }
               />
-            ))}
-          </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginBottom: 22 }}
+              >
+                <View style={{ flexDirection: "row", gap: 12 }}>
+                  {recentProducts.map((p) => (
+                    <ProductCard
+                      key={p.id}
+                      product={p}
+                      width={175}
+                      isFavorited={favIds.has(p.id)}
+                      onToggleFavorite={() => handleToggleFavorite(p.id)}
+                      onPress={() => navigation.navigate("ProductDetail", { productId: p.id })}
+                    />
+                  ))}
+                </View>
+              </ScrollView>
+            </>
+          ) : null}
 
-          {/* Services */}
+          {/* Services horizontal rail */}
           {services.length > 0 ? (
             <>
               <SectionHeader
@@ -382,19 +565,62 @@ export function HomeScreen() {
                   navigation.navigate("CatalogTab", { initialQuery: { item_type: "service" } })
                 }
               />
-              <View style={styles.grid}>
-                {services.map((p) => (
-                  <ProductCard
-                    key={p.id}
-                    product={p}
-                    isFavorited={favIds.has(p.id)}
-                    onToggleFavorite={() => handleToggleFavorite(p.id)}
-                    onPress={() => navigation.navigate("ProductDetail", { productId: p.id })}
-                  />
-                ))}
-              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginBottom: 22 }}
+              >
+                <View style={{ flexDirection: "row", gap: 12 }}>
+                  {services.map((p) => (
+                    <ProductCard
+                      key={p.id}
+                      product={p}
+                      width={175}
+                      isFavorited={favIds.has(p.id)}
+                      onToggleFavorite={() => handleToggleFavorite(p.id)}
+                      onPress={() => navigation.navigate("ProductDetail", { productId: p.id })}
+                    />
+                  ))}
+                </View>
+              </ScrollView>
             </>
           ) : null}
+
+          {/* Published category rails (horizontal scroll) */}
+          {categorySections.map((section) => (
+            <View key={section.id || section.name}>
+              <SectionHeader
+                eyebrow={section.categoryType === "service" ? "Services" : "Catégorie"}
+                title={section.name}
+                actionLabel="Voir tout"
+                onAction={() =>
+                  navigation.navigate("CatalogTab", {
+                    initialQuery: section.id
+                      ? { category: section.id }
+                      : { search: section.name },
+                  })
+                }
+              />
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginBottom: 22 }}
+              >
+                <View style={{ flexDirection: "row", gap: 12 }}>
+                  {section.items.map((p) => (
+                    <ProductCard
+                      key={p.id}
+                      product={p}
+                      width={175}
+                      isFavorited={favIds.has(p.id)}
+                      onToggleFavorite={() => handleToggleFavorite(p.id)}
+                      onPress={() => navigation.navigate("ProductDetail", { productId: p.id })}
+                    />
+                  ))}
+                </View>
+              </ScrollView>
+            </View>
+          ))}
 
           {/* FAQ Accordion */}
           <SectionHeader eyebrow="Aide" title="Questions fréquentes" />
@@ -442,41 +668,85 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginBottom: 14,
   },
-  brand: { fontSize: 26, fontWeight: "900", letterSpacing: -0.5 },
-  brandSub: { fontSize: 12, fontWeight: "500" },
-  topIcons: { flexDirection: "row", gap: 10 },
-  iconBtn: {
-    width: 42,
-    height: 42,
+  brandLockup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  brandLogo: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+  },
+  brand: { fontSize: 22, fontWeight: "900", letterSpacing: -0.5, lineHeight: 24 },
+  brandSub: { fontSize: 11.5, fontWeight: "500" },
+  topIcons: { flexDirection: "row", gap: 8 },
+  iconActionBtn: {
+    minWidth: 50,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
     borderRadius: 12,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
-    position: "relative",
+    gap: 2,
   },
+  iconActionLabel: { fontSize: 10, fontWeight: "600", lineHeight: 12 },
   cartBadge: {
     position: "absolute",
-    top: -4,
-    right: -4,
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
+    top: -5,
+    right: -8,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 4,
   },
-  cartBadgeText: { color: "#FFFFFF", fontSize: 10, fontWeight: "800" },
+  cartBadgeText: { color: "#FFFFFF", fontSize: 9, fontWeight: "800" },
   searchBox: {
     flexDirection: "row",
     alignItems: "center",
     borderWidth: 1,
     borderRadius: 14,
-    paddingHorizontal: 14,
+    paddingLeft: 14,
+    paddingRight: 7,
     height: 48,
-    gap: 10,
-    marginBottom: 16,
+    gap: 8,
+    marginBottom: 14,
   },
   searchInput: { flex: 1, fontSize: 14 },
+  cameraInlineBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  quickRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    gap: 8,
+    marginBottom: 18,
+  },
+  quickItem: {
+    flex: 1,
+    alignItems: "center",
+    gap: 6,
+  },
+  quickIconBox: {
+    width: 48,
+    height: 48,
+    borderRadius: 15,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  quickLabel: {
+    fontSize: 11,
+    fontWeight: "600",
+    textAlign: "center",
+  },
   heroCard: {
     width: 320,
     height: 184,

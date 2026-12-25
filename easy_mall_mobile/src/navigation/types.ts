@@ -2,7 +2,7 @@ import type { CatalogQuery } from "../api/catalog";
 
 export type MainTabParamList = {
   HomeTab: undefined;
-  CatalogTab: { initialQuery?: CatalogQuery } | undefined;
+  CatalogTab: { initialQuery?: CatalogQuery; visualSearchTrigger?: number } | undefined;
   SellTab: undefined;
   MessagesTab: undefined;
   AccountTab: undefined;
@@ -47,4 +47,5 @@ export type RootStackParamList = {
       }
     | undefined;
   HelpAndTerms: { tab?: "help" | "terms" } | undefined;
+  Subscriptions: undefined;
 };

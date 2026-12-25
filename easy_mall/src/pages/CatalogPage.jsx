@@ -65,7 +65,9 @@ export default function CatalogPage() {
   const [saveNotice, setSaveNotice] = useState(null);
   const [searchDraft, setSearchDraft] = useState(filters.search);
   const [cityDraft, setCityDraft] = useState(filters.city);
-  const [searchMode, setSearchMode] = useState("text"); // "text" | "visual"
+  const [searchMode, setSearchMode] = useState(() =>
+    searchParams.get("visual") === "1" ? "visual" : "text"
+  ); // "text" | "visual"
   const [showFilters, setShowFilters] = useState(false);
   const [visualSearchImage, setVisualSearchImage] = useState(null);
   const [visualSearchPreview, setVisualSearchPreview] = useState("");
@@ -94,6 +96,12 @@ export default function CatalogPage() {
   useEffect(() => {
     fetchCategories().then(setCategories).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (searchParams.get("visual") === "1") {
+      setSearchMode("visual");
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     if (!visualSearchImage) {

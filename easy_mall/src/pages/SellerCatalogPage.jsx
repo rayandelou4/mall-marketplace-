@@ -1022,7 +1022,7 @@ export default function SellerCatalogPage() {
         )}
       </main>
 
-      <SiteFooter />
+      <SiteFooter t={t} />
     </div>
   );
 }

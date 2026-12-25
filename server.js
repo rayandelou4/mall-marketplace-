@@ -13,6 +13,7 @@ import { WebSocketServer } from "ws";
 import { createStore, createUuid, DELIVERY_MODE_LABELS } from "./server/store.js";
 import {
   attachAuth,
+  deriveSubkey,
   getCloudinaryPublicConfig,
   getGoogleClientConfig,
   issueTokens,
@@ -30,7 +31,6 @@ import {
   verifyJwt,
 } from "./server/auth.js";
 import {
-  getEmailProvider,
   isRealEmailConfigured,
   sendPasswordResetCodeEmail,
   sendVerificationCodeEmail,
@@ -67,6 +67,18 @@ import {
   removeAllTokensForUser,
   removeUserPushToken,
 } from "./server/push.js";
+import {
+  checkListingPublishQuota,
+  checkPhotoQuota,
+  checkPromoEntitlement,
+  checkSellerAiEntitlement,
+  checkVisualSearchQuota,
+  consumeVisualSearch,
+  isProductBoosted,
+  isSellerSponsored,
+  registerSubscriptionRoutes,
+  syncSubscriptionLifecycle,
+} from "./server/subscriptions.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,7 +90,96 @@ const upload = multer({
 });
 
 const app = express();
-app.use(express.json({ limit: "4mb" }));
+app.disable("x-powered-by");
+
+const trustProxyEnv = String(process.env.TRUST_PROXY || "").trim().toLowerCase();
+if (trustProxyEnv === "true" || trustProxyEnv === "1") {
+  app.set("trust proxy", 1);
+} else if (/^\d+$/.test(trustProxyEnv) && Number(trustProxyEnv) > 0) {
+  app.set("trust proxy", Number(trustProxyEnv));
+} else {
+  app.set("trust proxy", false);
+}
+
+const allowedOrigins = new Set(
+  [
+    process.env.APP_PUBLIC_URL,
+    ...(String(process.env.ALLOWED_ORIGINS || "").split(",")),
+    ...(process.env.NODE_ENV !== "production"
+      ? ["http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:3000", "http://127.0.0.1:5173"]
+      : []),
+  ]
+    .map((o) => String(o || "").trim().replace(/\/+$/, ""))
+    .filter(Boolean)
+);
+
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  const clean = String(origin).trim().replace(/\/+$/, "");
+  if (allowedOrigins.has(clean)) return true;
+  if (process.env.NODE_ENV !== "production") {
+    try {
+      const u = new URL(clean);
+      if (u.hostname === "localhost" || u.hostname === "127.0.0.1") return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(self), payment=()");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  if (process.env.NODE_ENV === "production" || req.secure || req.headers["x-forwarded-proto"] === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader(
+      "Content-Security-Policy",
+      [
+        "default-src 'self'",
+        "script-src 'self' https://accounts.google.com/gsi/client",
+        "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",
+        "img-src 'self' data: blob: https:",
+        "media-src 'self' blob: https:",
+        "font-src 'self' data: https:",
+        "connect-src 'self' https: wss:",
+        "frame-src https://accounts.google.com",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "frame-ancestors 'none'",
+      ].join("; ")
+    );
+  }
+
+  const origin = req.headers.origin;
+  if (origin && isOriginAllowed(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,PATCH,PUT,DELETE,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key");
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    if (req.method === "OPTIONS") {
+      return res.status(204).end();
+    }
+  } else if (origin && req.path.startsWith("/api/") && req.method === "OPTIONS") {
+    return res.status(403).json({ detail: "Origine non autorisée." });
+  }
+  return next();
+});
+
+app.use(
+  express.json({
+    limit: "4mb",
+    verify: (req, _res, buf) => {
+      req.rawBody = buf.toString("utf8");
+    },
+  })
+);
 app.use(attachAuth(store));
 
 // Map conversationId -> Set<WebSocket>
@@ -359,6 +460,66 @@ const pushTestRateLimiter = createRateLimiter({
   max: 10,
 });
 
+// Séparation des avatars d'inscription temporaires pour éviter l'éviction DoS des médias annonces
+const signupAvatarAssets = new Map();
+const signupAvatarOrder = [];
+
+function detectKycFileMime(buffer) {
+  const raster = detectRasterImageMime(buffer);
+  if (raster) return raster;
+  if (Buffer.isBuffer(buffer) && buffer.length >= 5 && buffer.subarray(0, 5).toString("ascii") === "%PDF-") {
+    return "application/pdf";
+  }
+  return null;
+}
+
+function getAuthIpAndEmailKey(req) {
+  const ip = req.ip || req.socket?.remoteAddress || "anon";
+  const email = String(req.body?.email || req.body?.username || req.user?.email || "").trim().toLowerCase().slice(0, 100);
+  return `${ip}:${email}`;
+}
+
+const registerRateLimiter = createRateLimiter({
+  keyPrefix: "auth_register",
+  windowMs: 60 * 60_000,
+  max: 15,
+  keyFn: (req) => req.ip || req.socket?.remoteAddress || "anon",
+});
+
+const refreshRateLimiter = createRateLimiter({
+  keyPrefix: "auth_refresh",
+  windowMs: 10 * 60_000,
+  max: 60,
+});
+
+const otpRequestRateLimiter = createRateLimiter({
+  keyPrefix: "auth_otp_req",
+  windowMs: 15 * 60_000,
+  max: 10,
+  keyFn: getAuthIpAndEmailKey,
+});
+
+const otpVerifyRateLimiter = createRateLimiter({
+  keyPrefix: "auth_otp_verify",
+  windowMs: 15 * 60_000,
+  max: 15,
+  keyFn: getAuthIpAndEmailKey,
+});
+
+const aiSearchRateLimiter = createRateLimiter({
+  keyPrefix: "ai_search",
+  windowMs: 10 * 60_000,
+  max: 25,
+});
+
+const trackActivityRateLimiter = createRateLimiter({
+  keyPrefix: "track_activity",
+  windowMs: 60_000,
+  max: 60,
+});
+
+const orderIdempotencyCache = new Map();
+
 // --- Media fallback upload / serving ---
 api.post("/media/upload/", mediaUploadRateLimiter, (req, res, next) => {
   const isSignupAvatar = !req.user && req.query?.purpose === "signup_avatar";
@@ -402,7 +563,7 @@ api.post("/media/upload/", mediaUploadRateLimiter, (req, res, next) => {
     .slice(0, 48) || "image";
   const safeName = `${safeBase}${extMap[detectedMime] || ".jpg"}`;
 
-  store.mediaAssets.set(id, {
+  const asset = {
     id,
     buffer: file.buffer,
     mimeType: detectedMime,
@@ -410,11 +571,23 @@ api.post("/media/upload/", mediaUploadRateLimiter, (req, res, next) => {
     size: file.buffer.length,
     uploaderId: req.user?.id || null,
     createdAt: Date.now(),
-  });
-  store.mediaAssetOrder.push(id);
-  while (store.mediaAssetOrder.length > 200) {
-    const oldestId = store.mediaAssetOrder.shift();
-    if (oldestId) store.mediaAssets.delete(oldestId);
+  };
+
+  if (!req.user) {
+    signupAvatarAssets.set(id, asset);
+    signupAvatarOrder.push(id);
+    const cutoff = Date.now() - 30 * 60_000;
+    while (signupAvatarOrder.length > 50 || (signupAvatarOrder.length && (signupAvatarAssets.get(signupAvatarOrder[0])?.createdAt || 0) < cutoff)) {
+      const oldId = signupAvatarOrder.shift();
+      if (oldId) signupAvatarAssets.delete(oldId);
+    }
+  } else {
+    store.mediaAssets.set(id, asset);
+    store.mediaAssetOrder.push(id);
+    while (store.mediaAssetOrder.length > 300) {
+      const oldestId = store.mediaAssetOrder.shift();
+      if (oldestId) store.mediaAssets.delete(oldestId);
+    }
   }
 
   return res.status(201).json({
@@ -426,7 +599,7 @@ api.post("/media/upload/", mediaUploadRateLimiter, (req, res, next) => {
 });
 
 api.get("/media/:id/", (req, res) => {
-  const asset = store.mediaAssets.get(req.params.id);
+  const asset = store.mediaAssets.get(req.params.id) || signupAvatarAssets.get(req.params.id);
   if (!asset) {
     return res.status(404).json({ detail: "Image introuvable." });
   }
@@ -448,7 +621,6 @@ api.get("/accounts/auth-config/", (_req, res) => {
     google_android_client_id: googleCfg.androidClientId,
     cloudinary_cloud_name: cloudinaryCfg.cloudName,
     cloudinary_upload_preset: cloudinaryCfg.uploadPreset,
-    email_provider: getEmailProvider(),
     real_email_enabled: isRealEmailConfigured(),
   });
 });
@@ -478,7 +650,7 @@ api.post("/accounts/google/", googleAuthRateLimiter, async (req, res) => {
         email: profile.email,
         google_sub: profile.sub,
         has_password: false,
-        password_hash: bcrypt.hashSync(crypto.randomBytes(24).toString("hex"), 8),
+        password_hash: bcrypt.hashSync(crypto.randomBytes(24).toString("hex"), 12),
         first_name: profile.given_name,
         last_name: profile.family_name,
         phone_number: "",
@@ -510,6 +682,11 @@ api.post("/accounts/google/", googleAuthRateLimiter, async (req, res) => {
         show_public_note: false,
       });
     } else {
+      if (profile.sub && user.google_sub && user.google_sub !== profile.sub) {
+        return res.status(409).json({
+          detail: "Cette adresse e-mail est déjà liée à un autre compte Google.",
+        });
+      }
       if (profile.sub && !user.google_sub) user.google_sub = profile.sub;
       user.is_email_verified = true;
       if (!user.first_name && profile.given_name) user.first_name = profile.given_name;
@@ -536,7 +713,8 @@ api.post("/accounts/google/", googleAuthRateLimiter, async (req, res) => {
 const loginRateLimiter = createRateLimiter({
   keyPrefix: "auth_login",
   windowMs: 10 * 60_000,
-  max: 25,
+  max: 20,
+  keyFn: getAuthIpAndEmailKey,
 });
 
 api.post("/accounts/login/", loginRateLimiter, (req, res) => {
@@ -566,9 +744,9 @@ api.post("/accounts/login/", loginRateLimiter, (req, res) => {
   });
 });
 
-api.post("/accounts/login/refresh/", (req, res) => {
+api.post("/accounts/login/refresh/", refreshRateLimiter, (req, res) => {
   const refresh = String(req.body.refresh || "");
-  if (!refresh || store.blacklistedRefreshTokens.has(refresh)) {
+  if (!refresh) {
     return res.status(401).json({ detail: "Session expirée, reconnectez-vous." });
   }
   const payload = verifyJwt(refresh);
@@ -581,11 +759,19 @@ api.post("/accounts/login/refresh/", (req, res) => {
   if (!user || (payload.token_version || 1) !== (user.token_version || 1)) {
     return res.status(401).json({ detail: "Session révoquée ou expirée, reconnectez-vous." });
   }
-  const { access } = issueTokens(user);
-  return res.json({ access });
+  // Détection de réutilisation d'un refresh token déjà consommé -> révocation globale
+  if (store.blacklistedRefreshTokens.has(refresh)) {
+    user.token_version = (user.token_version || 1) + 1;
+    closeUserWebSockets(user.id);
+    return res.status(401).json({ detail: "Réutilisation de session détectée. Veuillez vous reconnecter." });
+  }
+  // Rotation systématique du refresh token
+  store.blacklistedRefreshTokens.add(refresh);
+  const { access, refresh: nextRefresh } = issueTokens(user);
+  return res.json({ access, refresh: nextRefresh });
 });
 
-api.post("/accounts/register/", async (req, res) => {
+api.post("/accounts/register/", registerRateLimiter, async (req, res) => {
   const email = String(req.body.email || "").trim().toLowerCase();
   const username = String(req.body.username || "").trim();
   const password = String(req.body.password || "");
@@ -617,7 +803,7 @@ api.post("/accounts/register/", async (req, res) => {
     username,
     email,
     has_password: true,
-    password_hash: bcrypt.hashSync(password, 8),
+    password_hash: bcrypt.hashSync(password, 12),
     first_name: String(req.body.first_name || "").trim(),
     last_name: String(req.body.last_name || "").trim(),
     phone_number: cleanPhone,
@@ -707,18 +893,22 @@ api.post("/accounts/register/", async (req, res) => {
   return res.status(201).json({ user: serializeUser(store, newUser, true) });
 });
 
-api.post("/accounts/email/verify/", (req, res) => {
+api.post("/accounts/email/verify/", otpVerifyRateLimiter, (req, res) => {
   const email = String(req.body.email || req.user?.email || "").trim().toLowerCase();
   const code = String(req.body.code || "").trim();
   const user = store.users.find((u) => u.email.toLowerCase() === email);
-  if (!user) {
-    return res.status(404).json({ detail: "Utilisateur introuvable." });
-  }
   const record = store.emailVerificationCodes.get(email);
-  const allowDemoCode = !isRealEmailConfigured();
+  if (!user || !record || record.expiresAt < Date.now()) {
+    return res.status(400).json({ detail: "Code de vérification invalide ou expiré." });
+  }
+  record.attempts = (record.attempts || 0) + 1;
+  if (record.attempts > 5) {
+    store.emailVerificationCodes.delete(email);
+    return res.status(429).json({ detail: "Trop de tentatives. Demandez un nouveau code." });
+  }
   const isValidCode =
-    (allowDemoCode && code === "123456") ||
-    Boolean(record && record.code === code && record.expiresAt >= Date.now());
+    code.length === record.code.length &&
+    crypto.timingSafeEqual(Buffer.from(code, "utf8"), Buffer.from(record.code, "utf8"));
   if (!isValidCode) {
     return res.status(400).json({ detail: "Code de vérification invalide ou expiré." });
   }
@@ -727,12 +917,12 @@ api.post("/accounts/email/verify/", (req, res) => {
   return res.json({ detail: "E-mail vérifié avec succès." });
 });
 
-api.post("/accounts/email/resend/", async (req, res) => {
+api.post("/accounts/email/resend/", otpRequestRateLimiter, async (req, res) => {
   const email = String(req.body.email || req.user?.email || "").trim().toLowerCase();
   const user = store.users.find((u) => u.email.toLowerCase() === email);
-  if (user) {
+  if (user && !user.is_email_verified) {
     const code = String(crypto.randomInt(100000, 999999));
-    store.emailVerificationCodes.set(email, { code, expiresAt: Date.now() + 30 * 60_000 });
+    store.emailVerificationCodes.set(email, { code, expiresAt: Date.now() + 30 * 60_000, attempts: 0 });
     try {
       await sendVerificationCodeEmail({
         to: email,
@@ -745,15 +935,15 @@ api.post("/accounts/email/resend/", async (req, res) => {
       });
     }
   }
-  return res.json({ detail: "Code renvoyé." });
+  return res.json({ detail: "Si ce compte existe et n'est pas encore vérifié, un code a été envoyé." });
 });
 
-api.post("/accounts/password/reset/request/", async (req, res) => {
+api.post("/accounts/password/reset/request/", otpRequestRateLimiter, async (req, res) => {
   const email = String(req.body.email || "").trim().toLowerCase();
   const user = store.users.find((u) => u.email.toLowerCase() === email);
   if (user) {
     const code = String(crypto.randomInt(100000, 999999));
-    store.passwordResetCodes.set(email, { code, expiresAt: Date.now() + 30 * 60_000 });
+    store.passwordResetCodes.set(email, { code, expiresAt: Date.now() + 30 * 60_000, attempts: 0 });
     try {
       await sendPasswordResetCodeEmail({
         to: email,
@@ -769,21 +959,28 @@ api.post("/accounts/password/reset/request/", async (req, res) => {
   return res.json({ detail: "Si cet e-mail existe, un code a été envoyé." });
 });
 
-api.post("/accounts/password/reset/verify/", (req, res) => {
+api.post("/accounts/password/reset/verify/", otpVerifyRateLimiter, (req, res) => {
   const email = String(req.body.email || "").trim().toLowerCase();
   const code = String(req.body.code || "").trim();
   const record = store.passwordResetCodes.get(email);
-  const allowDemoCode = !isRealEmailConfigured();
+  if (!record || record.expiresAt < Date.now()) {
+    return res.status(400).json({ detail: "Code invalide ou expiré." });
+  }
+  record.attempts = (record.attempts || 0) + 1;
+  if (record.attempts > 5) {
+    store.passwordResetCodes.delete(email);
+    return res.status(429).json({ detail: "Trop de tentatives. Demandez un nouveau code." });
+  }
   const isValidCode =
-    (allowDemoCode && code === "123456") ||
-    Boolean(record && record.code === code && record.expiresAt >= Date.now());
+    code.length === record.code.length &&
+    crypto.timingSafeEqual(Buffer.from(code, "utf8"), Buffer.from(record.code, "utf8"));
   if (!isValidCode) {
     return res.status(400).json({ detail: "Code invalide ou expiré." });
   }
   return res.json({ detail: "Code valide." });
 });
 
-api.post("/accounts/password/reset/confirm/", (req, res) => {
+api.post("/accounts/password/reset/confirm/", otpVerifyRateLimiter, (req, res) => {
   const email = String(req.body.email || "").trim().toLowerCase();
   const code = String(req.body.code || "").trim();
   const newPassword = String(req.body.new_password || "");
@@ -792,17 +989,26 @@ api.post("/accounts/password/reset/confirm/", (req, res) => {
   }
   const user = store.users.find((u) => u.email.toLowerCase() === email);
   const record = store.passwordResetCodes.get(email);
-  const allowDemoCode = !isRealEmailConfigured();
-  const isValidCode =
-    (allowDemoCode && code === "123456") ||
-    Boolean(record && record.code === code && record.expiresAt >= Date.now());
-  if (!user || !isValidCode) {
+  if (!user || !record || record.expiresAt < Date.now()) {
     return res.status(400).json({ detail: "Code invalide ou expiré." });
   }
-  user.password_hash = bcrypt.hashSync(newPassword, 8);
+  record.attempts = (record.attempts || 0) + 1;
+  if (record.attempts > 5) {
+    store.passwordResetCodes.delete(email);
+    return res.status(429).json({ detail: "Trop de tentatives. Demandez un nouveau code." });
+  }
+  const isValidCode =
+    code.length === record.code.length &&
+    crypto.timingSafeEqual(Buffer.from(code, "utf8"), Buffer.from(record.code, "utf8"));
+  if (!isValidCode) {
+    return res.status(400).json({ detail: "Code invalide ou expiré." });
+  }
+  user.password_hash = bcrypt.hashSync(newPassword, 12);
   user.has_password = true;
+  user.token_version = (user.token_version || 1) + 1;
+  closeUserWebSockets(user.id);
   store.passwordResetCodes.delete(email);
-  return res.json({ detail: "Mot de passe réinitialisé." });
+  return res.json({ detail: "Mot de passe réinitialisé. Toutes vos sessions précédentes ont été déconnectées." });
 });
 
 api.post("/accounts/password/change/", requireAuth, (req, res) => {
@@ -814,16 +1020,29 @@ api.post("/accounts/password/change/", requireAuth, (req, res) => {
   if (newPassword.length < 8) {
     return res.status(400).json({ detail: "Le nouveau mot de passe doit contenir au moins 8 caractères." });
   }
-  req.user.password_hash = bcrypt.hashSync(newPassword, 8);
+  req.user.password_hash = bcrypt.hashSync(newPassword, 12);
   req.user.has_password = true;
-  return res.json({ detail: "Mot de passe mis à jour." });
+  req.user.token_version = (req.user.token_version || 1) + 1;
+  closeUserWebSockets(req.user.id);
+  const tokens = issueTokens(req.user);
+  return res.json({ detail: "Mot de passe mis à jour.", ...tokens });
 });
 
 api.post("/accounts/logout/", (req, res) => {
   if (req.body?.refresh) {
     store.blacklistedRefreshTokens.add(String(req.body.refresh));
   }
+  if (req.body?.all_devices && req.user) {
+    req.user.token_version = (req.user.token_version || 1) + 1;
+    closeUserWebSockets(req.user.id);
+  }
   return res.json({ detail: "Déconnecté." });
+});
+
+api.post("/accounts/logout-all/", requireAuth, (req, res) => {
+  req.user.token_version = (req.user.token_version || 1) + 1;
+  closeUserWebSockets(req.user.id);
+  return res.json({ detail: "Toutes vos sessions actives ont été révoquées." });
 });
 
 api.get("/accounts/me/", requireAuth, (req, res) => {
@@ -1015,6 +1234,7 @@ function handleDeleteMyAccount(req, res) {
   if (req.body?.refresh) {
     store.blacklistedRefreshTokens.add(String(req.body.refresh));
   }
+  closeUserWebSockets(uid);
 
   store.users = store.users.filter((u) => u.id !== uid);
 
@@ -1042,7 +1262,11 @@ api.get("/catalog/categories/", (_req, res) => {
 
 api.get("/catalog/products/", (req, res) => {
   let items = store.products.filter(
-    (p) => p.status === "published" && p.moderation_status === "approved" && !p.is_suspended
+    (p) =>
+      p.status === "published" &&
+      p.moderation_status === "approved" &&
+      !p.is_suspended &&
+      !p.hidden_by_quota
   );
 
   const {
@@ -1119,9 +1343,19 @@ api.get("/catalog/products/", (req, res) => {
   } else if (ordering === "-price") {
     items.sort((a, b) => Number(b.price) - Number(a.price));
   } else if (ordering === "-views_count") {
-    items.sort((a, b) => (b.views_count || 0) - (a.views_count || 0));
+    items.sort((a, b) => {
+      const ba = isProductBoosted(store, a.id) ? 1 : 0;
+      const bb = isProductBoosted(store, b.id) ? 1 : 0;
+      if (ba !== bb) return bb - ba;
+      return (b.views_count || 0) - (a.views_count || 0);
+    });
   } else {
-    items.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    items.sort((a, b) => {
+      const ba = isProductBoosted(store, a.id) ? 1 : 0;
+      const bb = isProductBoosted(store, b.id) ? 1 : 0;
+      if (ba !== bb) return bb - ba;
+      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    });
   }
 
   const serialized = items.map((p) => serializeProductList(store, p));
@@ -1175,6 +1409,31 @@ api.post("/catalog/products/", requireAuth, (req, res) => {
     return res.status(400).json({ detail: negCfg.error });
   }
 
+  const quotaCheck = checkListingPublishQuota(store, req.user.id, {
+    isNew: true,
+    targetStatus: status,
+  });
+  if (!quotaCheck.allowed) {
+    return res.status(403).json({
+      code: "quota_exceeded",
+      detail: quotaCheck.detail,
+      limit: quotaCheck.limit,
+      current: quotaCheck.current,
+    });
+  }
+
+  const rawImagesList = (Array.isArray(images) ? images : [])
+    .map((image_url) => sanitizeSafeMediaUrl(image_url))
+    .filter(Boolean);
+  const photoCheck = checkPhotoQuota(store, req.user.id, rawImagesList.length);
+  if (!photoCheck.allowed) {
+    return res.status(403).json({
+      code: "photo_quota_exceeded",
+      detail: photoCheck.detail,
+      limit: photoCheck.limit,
+    });
+  }
+
   const normalizedVariants = Array.isArray(variants)
     ? variants.map((v) => ({
         id: v.id || createUuid(),
@@ -1218,10 +1477,8 @@ api.post("/catalog/products/", requireAuth, (req, res) => {
     is_suspended: false,
     views_count: 0,
     favorites_count: 0,
-    images: (Array.isArray(images) ? images : [])
-      .map((image_url) => sanitizeSafeMediaUrl(image_url))
-      .filter(Boolean)
-      .slice(0, 3)
+    images: rawImagesList
+      .slice(0, photoCheck.limit > 0 ? photoCheck.limit : 10)
       .map((image_url, idx) => ({
         id: createUuid(),
         image_url,
@@ -1278,7 +1535,7 @@ api.get("/catalog/products/:id/", (req, res) => {
     return res.status(404).json({ detail: "Annonce introuvable." });
   }
   const isOwnerOrStaff = req.user && (req.user.id === product.seller_id || req.user.is_staff);
-  if (!isOwnerOrStaff && (product.status === "draft" || product.is_suspended || product.moderation_status !== "approved")) {
+  if (!isOwnerOrStaff && (product.status === "draft" || product.is_suspended || product.hidden_by_quota || product.moderation_status !== "approved")) {
     return res.status(404).json({ detail: "Annonce introuvable." });
   }
   return res.json(serializeProductDetail(store, product, req.user));
@@ -1299,6 +1556,23 @@ api.patch("/catalog/products/:id/", requireAuth, (req, res) => {
     return res.status(409).json({
       detail: "Le stock a changé pendant votre modification. Rechargez la page avant d'enregistrer.",
     });
+  }
+
+  const nextStatus = req.body.status !== undefined ? req.body.status : product.status;
+  if (nextStatus === "published" && !req.user.is_staff) {
+    const quotaCheck = checkListingPublishQuota(store, product.seller_id, {
+      isNew: false,
+      currentProductId: product.id,
+      targetStatus: "published",
+    });
+    if (!quotaCheck.allowed) {
+      return res.status(403).json({
+        code: "quota_exceeded",
+        detail: quotaCheck.detail,
+        limit: quotaCheck.limit,
+        current: quotaCheck.current,
+      });
+    }
   }
 
   const prevPrice = Number(product.price);
@@ -1349,10 +1623,21 @@ api.patch("/catalog/products/:id/", requireAuth, (req, res) => {
     product.auto_accept_price = negCfg.auto_accept_price;
   }
   if (Array.isArray(req.body.images)) {
-    product.images = req.body.images
+    const sanitizedImages = req.body.images
       .map((image_url) => sanitizeSafeMediaUrl(image_url))
-      .filter(Boolean)
-      .slice(0, 3)
+      .filter(Boolean);
+    const photoCheck = req.user.is_staff
+      ? { allowed: true, limit: 20 }
+      : checkPhotoQuota(store, product.seller_id, sanitizedImages.length);
+    if (!photoCheck.allowed) {
+      return res.status(403).json({
+        code: "photo_quota_exceeded",
+        detail: photoCheck.detail,
+        limit: photoCheck.limit,
+      });
+    }
+    product.images = sanitizedImages
+      .slice(0, photoCheck.limit > 0 ? photoCheck.limit : 10)
       .map((image_url, idx) => ({
         id: createUuid(),
         image_url,
@@ -1424,7 +1709,7 @@ api.delete("/catalog/products/:id/", requireAuth, (req, res) => {
   return res.status(204).end();
 });
 
-api.post("/catalog/products/:id/track_activity/", (req, res) => {
+api.post("/catalog/products/:id/track_activity/", trackActivityRateLimiter, (req, res) => {
   const product = store.products.find((p) => p.id === req.params.id);
   if (!product) return res.status(404).json({ detail: "Annonce introuvable." });
   const { activity_type, visitor_id, event_id } = req.body;
@@ -1517,6 +1802,9 @@ api.post("/catalog/products/:id/toggle_favorite/", requireAuth, (req, res) => {
   const existingIdx = store.favorites.findIndex(
     (f) => f.user_id === req.user.id && f.product_id === product.id
   );
+  if (existingIdx === -1 && product.seller_id !== req.user.id && !req.user.is_staff && (product.status === "draft" || product.is_suspended || product.moderation_status !== "approved")) {
+    return res.status(404).json({ detail: "Annonce introuvable." });
+  }
   if (existingIdx !== -1) {
     store.favorites.splice(existingIdx, 1);
     product.favorites_count = Math.max(0, (product.favorites_count || 0) - 1);
@@ -1770,7 +2058,12 @@ api.patch("/localization/seller-location/preferences/", requireAuth, (req, res) 
     show_locality: false,
     show_public_note: false,
   };
-  const updated = { ...cur, ...req.body };
+  const updated = { ...cur };
+  for (const key of ["show_country", "show_admin_area", "show_locality", "show_public_note"]) {
+    if (typeof req.body?.[key] === "boolean") {
+      updated[key] = req.body[key];
+    }
+  }
   store.locationPreferences.set(req.user.id, updated);
   return res.json(updated);
 });
@@ -1789,9 +2082,9 @@ api.post("/localization/delivery-options/", requireAuth, (req, res) => {
     seller_id: req.user.id,
     country_id: req.body.country_id || null,
     mode: req.body.mode || "pickup",
-    conditions: String(req.body.conditions || "").trim(),
-    fees: String(req.body.fees ?? "0"),
-    estimated_delivery_days: Number(req.body.estimated_delivery_days || 0),
+    conditions: String(req.body.conditions || "").trim().slice(0, 500),
+    fees: String(Math.max(0, Number(req.body.fees) || 0)),
+    estimated_delivery_days: Math.max(0, Math.floor(Number(req.body.estimated_delivery_days || 0))),
     is_active: true,
   };
   store.deliveryOptions.push(item);
@@ -1801,7 +2094,20 @@ api.post("/localization/delivery-options/", requireAuth, (req, res) => {
 api.patch("/localization/delivery-options/:id/", requireAuth, (req, res) => {
   const item = store.deliveryOptions.find((d) => d.id === req.params.id && d.seller_id === req.user.id);
   if (!item) return res.status(404).json({ detail: "Option introuvable." });
-  Object.assign(item, req.body);
+  if (req.body.country_id !== undefined) item.country_id = req.body.country_id || null;
+  if (req.body.mode !== undefined) item.mode = String(req.body.mode).trim().slice(0, 40);
+  if (req.body.conditions !== undefined) item.conditions = String(req.body.conditions || "").trim().slice(0, 500);
+  if (req.body.fees !== undefined) {
+    const fees = Number(req.body.fees);
+    if (!Number.isFinite(fees) || fees < 0) return res.status(400).json({ detail: "Frais invalides." });
+    item.fees = String(fees);
+  }
+  if (req.body.estimated_delivery_days !== undefined) {
+    const days = Number(req.body.estimated_delivery_days);
+    if (!Number.isFinite(days) || days < 0) return res.status(400).json({ detail: "Délai invalide." });
+    item.estimated_delivery_days = Math.floor(days);
+  }
+  if (typeof req.body.is_active === "boolean") item.is_active = req.body.is_active;
   return res.json(item);
 });
 
@@ -1823,10 +2129,10 @@ api.post("/localization/pickup-locations/", requireAuth, (req, res) => {
     country_id: req.body.country_id || null,
     administrative_area_id: req.body.administrative_area_id || null,
     locality_id: req.body.locality_id || null,
-    name: String(req.body.name || "").trim(),
-    location_type: req.body.location_type || "public",
-    description: String(req.body.description || "").trim(),
-    instructions: String(req.body.instructions || "").trim(),
+    name: String(req.body.name || "").trim().slice(0, 120),
+    location_type: String(req.body.location_type || "public").trim().slice(0, 40),
+    description: String(req.body.description || "").trim().slice(0, 500),
+    instructions: String(req.body.instructions || "").trim().slice(0, 500),
     is_active: true,
   };
   store.pickupLocations.push(item);
@@ -1836,7 +2142,14 @@ api.post("/localization/pickup-locations/", requireAuth, (req, res) => {
 api.patch("/localization/pickup-locations/:id/", requireAuth, (req, res) => {
   const item = store.pickupLocations.find((p) => p.id === req.params.id && p.seller_id === req.user.id);
   if (!item) return res.status(404).json({ detail: "Lieu introuvable." });
-  Object.assign(item, req.body);
+  for (const key of ["country_id", "administrative_area_id", "locality_id"]) {
+    if (req.body[key] !== undefined) item[key] = req.body[key] || null;
+  }
+  if (req.body.name !== undefined) item.name = String(req.body.name || "").trim().slice(0, 120);
+  if (req.body.location_type !== undefined) item.location_type = String(req.body.location_type || "public").trim().slice(0, 40);
+  if (req.body.description !== undefined) item.description = String(req.body.description || "").trim().slice(0, 500);
+  if (req.body.instructions !== undefined) item.instructions = String(req.body.instructions || "").trim().slice(0, 500);
+  if (typeof req.body.is_active === "boolean") item.is_active = req.body.is_active;
   return res.json(item);
 });
 
@@ -1970,6 +2283,12 @@ api.get("/promotions/mine/", requireAuth, (req, res) => {
 });
 
 api.post("/promotions/mine/", requireAuth, (req, res) => {
+  if (!req.user.is_staff) {
+    const ent = checkPromoEntitlement(store, req.user.id);
+    if (!ent.allowed) {
+      return res.status(403).json({ code: "plan_upgrade_required", detail: ent.detail });
+    }
+  }
   const {
     name,
     discount_type = "percentage",
@@ -1985,19 +2304,34 @@ api.post("/promotions/mine/", requireAuth, (req, res) => {
   if (!name || !Array.isArray(products) || !products.length) {
     return res.status(400).json({ detail: "Nom et au moins une annonce requis." });
   }
+  const allowedDiscountTypes = new Set(["percentage", "fixed", "sale_price"]);
+  if (!allowedDiscountTypes.has(discount_type)) {
+    return res.status(400).json({ detail: "Type de remise invalide." });
+  }
+  const numericVal = Number(value);
+  if (!Number.isFinite(numericVal) || numericVal <= 0 || (discount_type === "percentage" && numericVal > 95)) {
+    return res.status(400).json({ detail: "Valeur de remise invalide (pourcentage entre 0 et 95 %)." });
+  }
+  const cleanProductIds = Array.from(new Set(products.map((id) => String(id || "").trim()).filter(Boolean)));
+  for (const pid of cleanProductIds) {
+    const owned = store.products.find((p) => p.id === pid && p.seller_id === req.user.id);
+    if (!owned) {
+      return res.status(403).json({ detail: "Vous ne pouvez promouvoir que vos propres annonces." });
+    }
+  }
   const promo = {
     id: createUuid(),
     seller_id: req.user.id,
-    name: String(name).trim(),
+    name: String(name).trim().slice(0, 120),
     discount_type,
-    value: String(value),
-    currency,
-    min_quantity: Math.max(1, Number(min_quantity) || 1),
-    min_customer_purchases: Math.max(0, Number(min_customer_purchases) || 0),
+    value: numericVal.toFixed(2),
+    currency: String(currency || "").trim().slice(0, 8),
+    min_quantity: Math.max(1, Math.floor(Number(min_quantity) || 1)),
+    min_customer_purchases: Math.max(0, Math.floor(Number(min_customer_purchases) || 0)),
     free_shipping: Boolean(free_shipping),
     starts_at,
     ends_at,
-    products,
+    products: cleanProductIds,
     is_active: true,
     created_at: new Date().toISOString(),
   };
@@ -2008,7 +2342,40 @@ api.post("/promotions/mine/", requireAuth, (req, res) => {
 api.patch("/promotions/mine/:id/", requireAuth, (req, res) => {
   const promo = store.promotions.find((p) => p.id === req.params.id && p.seller_id === req.user.id);
   if (!promo) return res.status(404).json({ detail: "Promotion introuvable." });
-  Object.assign(promo, req.body);
+  const allowedDiscountTypes = new Set(["percentage", "fixed", "sale_price"]);
+  if (req.body.name !== undefined) promo.name = String(req.body.name || "").trim().slice(0, 120);
+  if (req.body.discount_type !== undefined) {
+    if (!allowedDiscountTypes.has(req.body.discount_type)) {
+      return res.status(400).json({ detail: "Type de remise invalide." });
+    }
+    promo.discount_type = req.body.discount_type;
+  }
+  if (req.body.value !== undefined) {
+    const nv = Number(req.body.value);
+    if (!Number.isFinite(nv) || nv <= 0 || (promo.discount_type === "percentage" && nv > 95)) {
+      return res.status(400).json({ detail: "Valeur de remise invalide." });
+    }
+    promo.value = nv.toFixed(2);
+  }
+  if (req.body.products !== undefined) {
+    if (!Array.isArray(req.body.products) || !req.body.products.length) {
+      return res.status(400).json({ detail: "Sélectionnez au moins une annonce." });
+    }
+    const cleanIds = Array.from(new Set(req.body.products.map((id) => String(id || "").trim()).filter(Boolean)));
+    for (const pid of cleanIds) {
+      const owned = store.products.find((p) => p.id === pid && p.seller_id === req.user.id);
+      if (!owned) {
+        return res.status(403).json({ detail: "Vous ne pouvez promouvoir que vos propres annonces." });
+      }
+    }
+    promo.products = cleanIds;
+  }
+  if (req.body.min_quantity !== undefined) promo.min_quantity = Math.max(1, Math.floor(Number(req.body.min_quantity) || 1));
+  if (req.body.min_customer_purchases !== undefined) promo.min_customer_purchases = Math.max(0, Math.floor(Number(req.body.min_customer_purchases) || 0));
+  if (typeof req.body.free_shipping === "boolean") promo.free_shipping = req.body.free_shipping;
+  if (typeof req.body.is_active === "boolean") promo.is_active = req.body.is_active;
+  if (req.body.starts_at !== undefined) promo.starts_at = req.body.starts_at;
+  if (req.body.ends_at !== undefined) promo.ends_at = req.body.ends_at;
   return res.json(promo);
 });
 
@@ -2039,12 +2406,18 @@ api.get("/orders/orders/", requireAuth, (req, res) => {
 });
 
 api.post("/orders/orders/", requireAuth, (req, res) => {
+  const idempotencyKey = String(req.headers["idempotency-key"] || req.body?.idempotency_key || "").trim().slice(0, 128);
+  const idemCacheKey = idempotencyKey ? `${req.user.id}:${idempotencyKey}` : null;
+  if (idemCacheKey && orderIdempotencyCache.has(idemCacheKey)) {
+    return res.status(200).json(orderIdempotencyCache.get(idemCacheKey));
+  }
+
   const rawItems = Array.isArray(req.body.items) ? req.body.items : [];
   if (!rawItems.length) {
     return res.status(400).json({ detail: "Aucun article dans la commande." });
   }
 
-  let shippingAddressText = String(req.body.shipping_address || "").trim();
+  let shippingAddressText = String(req.body.shipping_address || "").trim().slice(0, 500);
   if (req.body.private_address_id) {
     const addr = store.privateAddresses.find(
       (a) => a.id === req.body.private_address_id && a.user_id === req.user.id
@@ -2064,8 +2437,12 @@ api.post("/orders/orders/", requireAuth, (req, res) => {
       .join(", ");
   }
 
-  // Validate products & stock before mutating
+  // Validate products, integer quantities, aggregated stock & single currency before mutating
   const resolvedLines = [];
+  const aggregatedQty = new Map();
+  const sellerCurrencies = new Map();
+  const cartCurrencies = new Set();
+
   for (const raw of rawItems) {
     const product = store.products.find((p) => p.id === raw.product_id);
     if (!product || !isProductAvailable(product)) {
@@ -2074,16 +2451,39 @@ api.post("/orders/orders/", requireAuth, (req, res) => {
     if (product.seller_id === req.user.id) {
       return res.status(400).json({ detail: "Vous ne pouvez pas commander votre propre annonce." });
     }
-    const qty = Math.max(1, Number(raw.quantity) || 1);
+    const rawQty = Number(raw.quantity);
+    if (!Number.isInteger(rawQty) || rawQty < 1 || rawQty > 9999) {
+      return res.status(400).json({ detail: "La quantité doit être un entier compris entre 1 et 9999." });
+    }
+    const qty = rawQty;
+    const itemCurrency = String(product.currency || "USD").toUpperCase();
+    cartCurrencies.add(itemCurrency);
+    const existingSellerCurrency = sellerCurrencies.get(product.seller_id);
+    if (existingSellerCurrency && existingSellerCurrency !== itemCurrency) {
+      return res.status(400).json({
+        detail: "Impossible de mélanger des articles USD et CDF dans la même commande. Passez une commande séparée par devise.",
+      });
+    }
+    sellerCurrencies.set(product.seller_id, itemCurrency);
+
     let variant = null;
     if (product.variants?.length) {
       variant = product.variants.find((v) => v.id === raw.variant_id);
-      if (!variant || variant.stock_quantity < qty) {
-        return res.status(400).json({ detail: `Stock insuffisant pour ${product.title}.` });
+      if (!variant) {
+        return res.status(400).json({ detail: `Variante introuvable pour ${product.title}.` });
       }
-    } else if (product.item_type === "product" && product.stock_quantity < qty) {
+    }
+    const aggKey = `${product.id}:${variant?.id || "base"}`;
+    const totalQtyForSku = (aggregatedQty.get(aggKey) || 0) + qty;
+    aggregatedQty.set(aggKey, totalQtyForSku);
+
+    if (variant && variant.stock_quantity < totalQtyForSku) {
       return res.status(400).json({ detail: `Stock insuffisant pour ${product.title}.` });
     }
+    if (!variant && product.item_type === "product" && product.stock_quantity < totalQtyForSku) {
+      return res.status(400).json({ detail: `Stock insuffisant pour ${product.title}.` });
+    }
+
     if (raw.negotiation_id) {
       const neg = store.negotiations.find((n) => n.id === raw.negotiation_id);
       if (!neg) {
@@ -2096,7 +2496,7 @@ api.post("/orders/orders/", requireAuth, (req, res) => {
       if (neg.status !== "accepted") {
         return res.status(400).json({ detail: "Cette offre négociée a expiré ou n'est plus active." });
       }
-      if (qty > (neg.quantity || 1)) {
+      if (totalQtyForSku > (neg.quantity || 1)) {
         return res.status(400).json({
           detail: `Le prix négocié s'applique uniquement à ${neg.quantity || 1} unité(s).`,
         });
@@ -2105,7 +2505,18 @@ api.post("/orders/orders/", requireAuth, (req, res) => {
     resolvedLines.push({ raw, product, variant, qty });
   }
 
-  const quote = computeCheckoutQuote(store, req.user, rawItems, req.body.points_to_redeem || 0);
+  if (cartCurrencies.size > 1) {
+    return res.status(400).json({
+      detail: "Impossible de mélanger des devises différentes (USD et CDF) dans un même paiement. Validez chaque devise séparément.",
+    });
+  }
+
+  let quote;
+  try {
+    quote = computeCheckoutQuote(store, req.user, rawItems, req.body.points_to_redeem || 0);
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ detail: err.message });
+  }
   if (quote.points_redeemed > 0) {
     const loyalty = getOrCreateLoyaltyAccount(req.user.id);
     loyalty.points_balance = Math.max(0, loyalty.points_balance - quote.points_redeemed);
@@ -2121,18 +2532,20 @@ api.post("/orders/orders/", requireAuth, (req, res) => {
 
   const createdOrders = [];
   const now = new Date().toISOString();
+  const roundCents = (val) => Math.round(Number(val || 0) * 100) / 100;
 
   for (const [sellerId, lines] of bySeller.entries()) {
     const orderId = createUuid();
-    let orderTotal = 0;
-    const currency = lines[0].product.currency || "USD";
+    let orderTotalCents = 0;
+    const currency = String(lines[0].product.currency || "USD").toUpperCase();
 
     for (const { raw, product, variant, qty, quoteLine } of lines) {
       const unitPrice = quoteLine ? quoteLine.unit_price : Number(product.price);
       const shippingCost = quoteLine ? quoteLine.shipping_cost : Number(product.shipping_cost || 0);
       const loyaltyDisc = quoteLine ? quoteLine.loyalty_discount : 0;
-      const subtotal = Math.max(0, unitPrice * qty + shippingCost - loyaltyDisc);
-      orderTotal += subtotal;
+      const subtotalCents = Math.max(0, Math.round((unitPrice * qty + shippingCost - loyaltyDisc) * 100));
+      const subtotal = subtotalCents / 100;
+      orderTotalCents += subtotalCents;
 
       if (variant) {
         variant.stock_quantity -= qty;
@@ -2163,7 +2576,7 @@ api.post("/orders/orders/", requireAuth, (req, res) => {
             id: createUuid(),
             kind: "checkout",
             actor_username: req.user.username,
-            amount: unitPrice.toFixed(2),
+            amount: roundCents(unitPrice).toFixed(2),
             created_at: now,
           });
         }
@@ -2177,10 +2590,11 @@ api.post("/orders/orders/", requireAuth, (req, res) => {
         seller_id: sellerId,
         seller_username: seller?.username || "",
         product_title: product.title,
+        variant_id: variant?.id || null,
         variant_label: variant?.label || "",
         quantity: qty,
-        unit_price: unitPrice.toFixed(2),
-        shipping_cost: shippingCost.toFixed(2),
+        unit_price: roundCents(unitPrice).toFixed(2),
+        shipping_cost: roundCents(shippingCost).toFixed(2),
         subtotal: subtotal.toFixed(2),
         currency,
         sale_method: product.sale_method || "delivery",
@@ -2194,7 +2608,7 @@ api.post("/orders/orders/", requireAuth, (req, res) => {
       buyer_id: req.user.id,
       status: "pending",
       payment_method: "cash",
-      total_amount: orderTotal.toFixed(2),
+      total_amount: (orderTotalCents / 100).toFixed(2),
       currency,
       shipping_address: shippingAddressText,
       created_at: now,
@@ -2212,13 +2626,21 @@ api.post("/orders/orders/", requireAuth, (req, res) => {
   }
 
   const allItems = createdOrders.flatMap((o) => o.items);
-  const grandTotal = createdOrders.reduce((s, o) => s + Number(o.total_amount), 0).toFixed(2);
-  return res.status(201).json({
+  const grandTotalCents = createdOrders.reduce((s, o) => s + Math.round(Number(o.total_amount) * 100), 0);
+  const responsePayload = {
     ...createdOrders[0],
-    total_amount: grandTotal,
+    total_amount: (grandTotalCents / 100).toFixed(2),
     items: allItems,
     orders: createdOrders,
-  });
+  };
+  if (idemCacheKey) {
+    orderIdempotencyCache.set(idemCacheKey, responsePayload);
+    if (orderIdempotencyCache.size > 1000) {
+      const oldestKey = orderIdempotencyCache.keys().next().value;
+      if (oldestKey) orderIdempotencyCache.delete(oldestKey);
+    }
+  }
+  return res.status(201).json(responsePayload);
 });
 
 api.get("/orders/orders/:id/", requireAuth, (req, res) => {
@@ -2250,8 +2672,10 @@ api.post("/orders/orders/:id/cancel/", requireAuth, (req, res) => {
   for (const item of items) {
     const product = store.products.find((p) => p.id === item.product_id);
     if (product && product.item_type === "product") {
-      if (item.variant_label && product.variants?.length) {
-        const v = product.variants.find((vt) => vt.label === item.variant_label);
+      if ((item.variant_id || item.variant_label) && product.variants?.length) {
+        const v = item.variant_id
+          ? product.variants.find((vt) => vt.id === item.variant_id)
+          : product.variants.find((vt) => vt.label === item.variant_label);
         if (v) v.stock_quantity += item.quantity;
         product.stock_quantity = product.variants.reduce((s, vt) => s + vt.stock_quantity, 0);
       } else {
@@ -2276,15 +2700,25 @@ api.post("/orders/orders/:id/cancel/", requireAuth, (req, res) => {
 api.post("/orders/orders/:id/confirm_receipt/", requireAuth, (req, res) => {
   const order = store.orders.find((o) => o.id === req.params.id && o.buyer_id === req.user.id);
   if (!order) return res.status(404).json({ detail: "Commande introuvable." });
-  if (!["pending", "shipped", "paid"].includes(order.status)) {
-    return res.status(400).json({ detail: "Réception impossible pour ce statut." });
+  const items = store.orderItems.filter((i) => i.order_id === order.id);
+  const isPickupOnly = items.length > 0 && items.every((i) => i.sale_method === "pickup");
+  const allowedStatuses = isPickupOnly ? ["pending", "shipped", "paid"] : ["shipped", "paid"];
+  if (!allowedStatuses.includes(order.status)) {
+    return res.status(400).json({
+      detail: order.status === "pending"
+        ? "Le vendeur doit d'abord marquer la commande comme expédiée avant confirmation de réception."
+        : "Réception impossible pour ce statut.",
+    });
   }
   order.status = "delivered";
   req.user.total_purchases = (req.user.total_purchases || 0) + 1;
   const loyalty = getOrCreateLoyaltyAccount(req.user.id);
-  loyalty.points_balance += Math.max(1, Math.floor(Number(order.total_amount) / 10));
+  // Conversion USD-équivalente pour éviter l'inflation des points sur les commandes en CDF
+  const amountUsdEquiv = String(order.currency || "USD").toUpperCase() === "CDF"
+    ? Number(order.total_amount) / 2800
+    : Number(order.total_amount);
+  loyalty.points_balance += Math.max(1, Math.floor(amountUsdEquiv / 10));
 
-  const items = store.orderItems.filter((i) => i.order_id === order.id);
   const sellerIds = new Set(items.map((i) => i.seller_id));
   for (const sid of sellerIds) {
     const seller = store.users.find((u) => u.id === sid);
@@ -2771,7 +3205,7 @@ api.get("/messaging/conversations/", requireAuth, (req, res) => {
 
 api.post("/messaging/conversations/start/", requireAuth, (req, res) => {
   const recipientUsername = String(req.body.recipient_username || "").trim();
-  const content = String(req.body.content || "").trim();
+  const content = String(req.body.content || "").trim().slice(0, 4000);
   const productId = req.body.product_id || null;
   const recipient = store.users.find(
     (u) => u.username.toLowerCase() === recipientUsername.toLowerCase()
@@ -2885,7 +3319,7 @@ api.get("/messaging/conversations/:id/messages/", requireAuth, (req, res) => {
   });
 });
 
-const ATTACHMENT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
+const ATTACHMENT_SECRET = (process.env.ATTACHMENT_SECRET || "").trim() || deriveSubkey("attachment-hmac");
 const ALLOWED_CHAT_IMAGE_MIMES = new Set([
   "image/jpeg",
   "image/jpg",
@@ -3053,13 +3487,13 @@ api.post("/messaging/conversations/:id/messages/", requireAuth, chatUpload, (req
     return res.status(400).json({ detail: validated.error });
   }
 
-  const content = String(req.body.content || "").trim();
-  let imageUrl = req.body.image_url || null;
-  let voiceUrl = req.body.voice_url || null;
-  let documentUrl = req.body.document_url || null;
-  let documentName = req.body.document_name || null;
-  let documentMime = req.body.document_mime || null;
-  let documentSize = req.body.document_size ? Number(req.body.document_size) : null;
+  const content = String(req.body.content || "").trim().slice(0, 4000);
+  let imageUrl = req.body.image_url ? sanitizeSafeMediaUrl(req.body.image_url) || null : null;
+  let voiceUrl = req.body.voice_url ? sanitizeSafeExternalUrl(req.body.voice_url) || null : null;
+  let documentUrl = req.body.document_url ? sanitizeSafeExternalUrl(req.body.document_url) || null : null;
+  let documentName = req.body.document_name ? sanitizeAttachmentName(req.body.document_name, "document") : null;
+  let documentMime = req.body.document_mime ? String(req.body.document_mime).slice(0, 120) : null;
+  let documentSize = req.body.document_size ? Math.max(0, Number(req.body.document_size) || 0) : null;
   const attachmentIds = [];
 
   if (validated.imageFile) {
@@ -3085,6 +3519,15 @@ api.post("/messaging/conversations/:id/messages/", requireAuth, chatUpload, (req
     return res.status(400).json({ detail: "Message vide." });
   }
 
+  const rawReplyToId = req.body.reply_to_id ? String(req.body.reply_to_id) : null;
+  const safeReplyToId = rawReplyToId && store.messages.some((m) => m.id === rawReplyToId && m.conversation_id === conv.id)
+    ? rawReplyToId
+    : null;
+  const rawLat = req.body.location_lat !== undefined && req.body.location_lat !== null && req.body.location_lat !== "" ? Number(req.body.location_lat) : null;
+  const rawLng = req.body.location_lng !== undefined && req.body.location_lng !== null && req.body.location_lng !== "" ? Number(req.body.location_lng) : null;
+  const safeLat = rawLat !== null && Number.isFinite(rawLat) && rawLat >= -90 && rawLat <= 90 ? rawLat : null;
+  const safeLng = rawLng !== null && Number.isFinite(rawLng) && rawLng >= -180 && rawLng <= 180 ? rawLng : null;
+
   const now = new Date().toISOString();
   const msg = {
     id: createUuid(),
@@ -3099,13 +3542,13 @@ api.post("/messaging/conversations/:id/messages/", requireAuth, chatUpload, (req
     document_mime: documentMime,
     document_size: documentSize,
     attachment_ids: attachmentIds,
-    location_lat: req.body.location_lat ?? null,
-    location_lng: req.body.location_lng ?? null,
+    location_lat: safeLat,
+    location_lng: safeLng,
     is_read: false,
     is_deleted_for_all: false,
     hidden_for_user_ids: [],
     edited_at: null,
-    reply_to_id: req.body.reply_to_id || null,
+    reply_to_id: safeReplyToId,
     created_at: now,
   };
   store.messages.push(msg);
@@ -3140,7 +3583,7 @@ api.patch("/messaging/conversations/:id/messages/:messageId/", requireAuth, (req
   if (Date.now() > new Date(msg.created_at).getTime() + 5 * 60_000) {
     return res.status(400).json({ detail: "Le délai de modification (5 minutes) est dépassé." });
   }
-  msg.content = String(req.body.content || "").trim();
+  msg.content = String(req.body.content || "").trim().slice(0, 4000);
   msg.edited_at = new Date().toISOString();
   const serialized = serializeMessage(store, msg);
   broadcastToConversation(msg.conversation_id, { type: "message_updated", message: serialized });
@@ -3148,9 +3591,13 @@ api.patch("/messaging/conversations/:id/messages/:messageId/", requireAuth, (req
 });
 
 api.delete("/messaging/conversations/:id/messages/", requireAuth, (req, res) => {
+  const conv = store.conversations.find(
+    (c) => c.id === req.params.id && c.participant_ids.includes(req.user.id)
+  );
+  if (!conv) return res.status(404).json({ detail: "Conversation introuvable." });
   const msgId = String(req.query.message_id || "");
   const scope = String(req.query.scope || "me");
-  const msg = store.messages.find((m) => m.id === msgId && m.conversation_id === req.params.id);
+  const msg = store.messages.find((m) => m.id === msgId && m.conversation_id === conv.id);
   if (!msg) return res.status(404).json({ detail: "Message introuvable." });
 
   if (scope === "all") {
@@ -3235,14 +3682,39 @@ api.post("/reviews/reviews/", requireAuth, (req, res) => {
   const reviewed = store.users.find((u) => u.username === req.body.reviewed_username);
   if (!reviewed) return res.status(404).json({ detail: "Utilisateur introuvable." });
   if (reviewed.id === req.user.id) return res.status(400).json({ detail: "Auto-évaluation interdite." });
-  const rating = Math.min(5, Math.max(1, Number(req.body.rating) || 5));
+  const orderId = String(req.body.order_id || "").trim();
+  if (!orderId) {
+    return res.status(400).json({ detail: "Une commande livrée est requise pour publier un avis." });
+  }
+  const order = store.orders.find(
+    (o) => o.id === orderId && o.buyer_id === req.user.id && o.status === "delivered"
+  );
+  if (!order) {
+    return res.status(403).json({ detail: "Vous ne pouvez évaluer qu'après réception confirmée de votre commande." });
+  }
+  const hasSellerItem = store.orderItems.some(
+    (i) => i.order_id === order.id && i.seller_id === reviewed.id
+  );
+  if (!hasSellerItem) {
+    return res.status(403).json({ detail: "Ce vendeur ne fait pas partie de cette commande." });
+  }
+  const alreadyReviewed = store.reviews.some(
+    (r) => r.reviewer_id === req.user.id && r.order_id === order.id && r.reviewed_id === reviewed.id
+  );
+  if (alreadyReviewed) {
+    return res.status(409).json({ detail: "Vous avez déjà laissé un avis pour cette commande." });
+  }
+  const rawRating = Number(req.body.rating);
+  if (!Number.isInteger(rawRating) || rawRating < 1 || rawRating > 5) {
+    return res.status(400).json({ detail: "La note doit être un entier compris entre 1 et 5." });
+  }
   const review = {
     id: createUuid(),
     reviewer_id: req.user.id,
     reviewed_id: reviewed.id,
-    order_id: req.body.order_id || null,
-    rating,
-    comment: String(req.body.comment || "").trim(),
+    order_id: order.id,
+    rating: rawRating,
+    comment: String(req.body.comment || "").trim().slice(0, 1000),
     created_at: new Date().toISOString(),
   };
   store.reviews.unshift(review);
@@ -3443,11 +3915,21 @@ api.get("/moderation/disputes/", requireAuth, (req, res) => {
 api.post("/moderation/disputes/", requireAuth, (req, res) => {
   const order = store.orders.find((o) => o.id === req.body.order_id && o.buyer_id === req.user.id);
   if (!order) return res.status(404).json({ detail: "Commande introuvable." });
+  if (["cancelled", "refunded"].includes(order.status)) {
+    return res.status(400).json({ detail: "Impossible d'ouvrir un litige sur une commande annulée ou remboursée." });
+  }
+  const existingDispute = store.disputes.find(
+    (d) => d.order_id === order.id && !["resolved", "rejected", "closed"].includes(d.status)
+  );
+  if (existingDispute) {
+    return res.status(409).json({ detail: "Un litige est déjà en cours pour cette commande." });
+  }
   const item = store.orderItems.find((i) => i.order_id === order.id);
   const sellerId = item?.seller_id || null;
   order.status = "disputed";
   const now = new Date().toISOString();
   const evidenceUrls = (Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [])
+    .slice(0, 10)
     .map((u) => sanitizeSafeMediaUrl(u))
     .filter(Boolean);
   const dispute = {
@@ -3599,9 +4081,16 @@ api.post("/moderation/disputes/:id/appeal/", requireAuth, (req, res) => {
     (d) => d.id === req.params.id && (d.raised_by_id === req.user.id || d.seller_id === req.user.id)
   );
   if (!dispute) return res.status(404).json({ detail: "Litige introuvable." });
+  if (!dispute.appeal_allowed) {
+    return res.status(403).json({ detail: "La contestation n'est pas autorisée pour ce litige." });
+  }
+  if (dispute.appeal_deadline && new Date(dispute.appeal_deadline).getTime() < Date.now()) {
+    return res.status(400).json({ detail: "Le délai de contestation est dépassé." });
+  }
   dispute.status = "under_review";
   dispute.appeal_allowed = false;
   const evidenceUrls = (Array.isArray(req.body.evidence_urls) ? req.body.evidence_urls : [])
+    .slice(0, 10)
     .map((u) => sanitizeSafeMediaUrl(u))
     .filter(Boolean);
   dispute.messages.push({
@@ -3609,7 +4098,7 @@ api.post("/moderation/disputes/:id/appeal/", requireAuth, (req, res) => {
     kind: "appeal",
     kind_display: "Contestation",
     author_username: req.user.username,
-    body: String(req.body.body || "").trim(),
+    body: String(req.body.body || "").trim().slice(0, 2000),
     evidence: evidenceUrls.map((image_url) => ({ image_url })),
     created_at: new Date().toISOString(),
   });
@@ -3623,13 +4112,19 @@ api.get("/moderation/message-reports/", requireStaff, (_req, res) => {
 api.post("/moderation/message-reports/", requireAuth, (req, res) => {
   const msg = store.messages.find((m) => m.id === req.body.message_id);
   if (!msg) return res.status(404).json({ detail: "Message introuvable." });
+  const conv = store.conversations.find(
+    (c) => c.id === msg.conversation_id && c.participant_ids.includes(req.user.id)
+  );
+  if (!conv) {
+    return res.status(404).json({ detail: "Message introuvable." });
+  }
   const report = {
     id: createUuid(),
     message_id: msg.id,
     reporter_id: req.user.id,
     reported_user_id: msg.sender_id,
-    reason: req.body.reason || "inappropriate",
-    description: String(req.body.description || "").trim(),
+    reason: String(req.body.reason || "inappropriate").trim().slice(0, 80),
+    description: String(req.body.description || "").trim().slice(0, 1000),
     status: "new",
     review_notes: "",
     created_at: new Date().toISOString(),
@@ -3758,13 +4253,29 @@ api.get("/seller-verification/status/", requireAuth, (req, res) => {
 });
 
 api.post("/seller-verification/requests/", requireAuth, (req, res) => {
+  const allowedLevels = new Set(["level_2", "level_3", "level_4"]);
+  const allowedTypes = new Set(["identity", "business", "address"]);
+  const targetLevel = String(req.body.target_level || "level_2").trim();
+  const verType = String(req.body.verification_type || "identity").trim();
+  if (!allowedLevels.has(targetLevel)) {
+    return res.status(400).json({ detail: "Niveau de vérification invalide." });
+  }
+  if (!allowedTypes.has(verType)) {
+    return res.status(400).json({ detail: "Type de vérification invalide." });
+  }
+  const openCount = store.verificationRequests.filter(
+    (r) => r.user_id === req.user.id && ["draft", "pending", "needs_more_info"].includes(r.status)
+  ).length;
+  if (openCount >= 5) {
+    return res.status(429).json({ detail: "Vous avez déjà trop de demandes de vérification en cours." });
+  }
   const item = {
     id: createUuid(),
     user_id: req.user.id,
-    verification_type: req.body.verification_type || "identity",
-    target_level: req.body.target_level || "level_2",
+    verification_type: verType,
+    target_level: targetLevel,
     status: "draft",
-    description: String(req.body.description || "").trim(),
+    description: String(req.body.description || "").trim().slice(0, 1000),
     seller_message: "",
     rejection_reason: "",
     submitted_at: null,
@@ -3777,18 +4288,51 @@ api.post("/seller-verification/requests/", requireAuth, (req, res) => {
 api.post("/seller-verification/requests/:id/documents/", requireAuth, upload.single("file"), (req, res) => {
   const verReq = store.verificationRequests.find((r) => r.id === req.params.id && r.user_id === req.user.id);
   if (!verReq) return res.status(404).json({ detail: "Demande introuvable." });
-  if (!req.file) return res.status(400).json({ detail: "Fichier requis." });
+  if (!["draft", "needs_more_info"].includes(verReq.status)) {
+    return res.status(400).json({ detail: "Cette demande ne peut plus recevoir de justificatifs." });
+  }
+  if (!req.file || !req.file.buffer?.length) return res.status(400).json({ detail: "Fichier requis." });
+  if (req.file.buffer.length > 10 * 1024 * 1024) {
+    return res.status(400).json({ detail: "Le justificatif ne doit pas dépasser 10 Mo." });
+  }
+  const detectedMime = detectKycFileMime(req.file.buffer);
+  if (!detectedMime) {
+    return res.status(400).json({
+      detail: "Format de justificatif non autorisé (PDF, JPEG, PNG, WebP, GIF, AVIF ou HEIC uniquement).",
+    });
+  }
+  const reqDocCount = store.verificationDocuments.filter((d) => d.request_id === verReq.id).length;
+  if (reqDocCount >= 5) {
+    return res.status(400).json({ detail: "Maximum 5 justificatifs par demande." });
+  }
+  if (store.verificationDocuments.length >= 100) {
+    return res.status(507).json({ detail: "Stockage temporaire de vérification saturé. Réessayez plus tard." });
+  }
+
+  const extMap = {
+    "application/pdf": ".pdf",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/avif": ".avif",
+    "image/heic": ".heic",
+  };
+  const safeBase = sanitizeAttachmentName(
+    path.basename(req.file.originalname || "justificatif", path.extname(req.file.originalname || "")),
+    "justificatif"
+  ).slice(0, 64);
 
   const doc = {
     id: createUuid(),
     request_id: verReq.id,
     user_id: req.user.id,
-    document_type: req.body.document_type || "identity",
-    description: String(req.body.description || "").trim(),
-    mimetype: req.file.mimetype || "application/octet-stream",
-    originalname: req.file.originalname || "justificatif",
+    document_type: String(req.body.document_type || "identity").trim().slice(0, 40),
+    description: String(req.body.description || "").trim().slice(0, 300),
+    mimetype: detectedMime,
+    originalname: `${safeBase}${extMap[detectedMime] || ""}`,
     buffer: req.file.buffer,
-    file_size_mb: (req.file.size / (1024 * 1024)).toFixed(2),
+    file_size_mb: (req.file.buffer.length / (1024 * 1024)).toFixed(2),
     is_valid_format: true,
     created_at: new Date().toISOString(),
   };
@@ -3805,6 +4349,13 @@ api.post("/seller-verification/requests/:id/documents/", requireAuth, upload.sin
 api.post("/seller-verification/requests/:id/submit/", requireAuth, (req, res) => {
   const verReq = store.verificationRequests.find((r) => r.id === req.params.id && r.user_id === req.user.id);
   if (!verReq) return res.status(404).json({ detail: "Demande introuvable." });
+  if (!["draft", "needs_more_info"].includes(verReq.status)) {
+    return res.status(400).json({ detail: "Cette demande a déjà été soumise." });
+  }
+  const hasDoc = store.verificationDocuments.some((d) => d.request_id === verReq.id);
+  if (!hasDoc) {
+    return res.status(400).json({ detail: "Ajoutez au moins un justificatif avant de soumettre la demande." });
+  }
   verReq.status = "pending";
   verReq.submitted_at = new Date().toISOString();
   return res.json(serializeVerificationRequest(store, verReq));
@@ -4121,8 +4672,8 @@ api.get("/buyer-assistant/config/", (_req, res) => {
   return res.json({ enabled: isAiConfigured() || Boolean(process.env.BUYER_ASSISTANT_PROVIDER) });
 });
 
-api.post("/buyer-assistant/search/", async (req, res) => {
-  const message = String(req.body?.message || "").trim();
+api.post("/buyer-assistant/search/", aiSearchRateLimiter, async (req, res) => {
+  const message = String(req.body?.message || "").trim().slice(0, 1000);
   if (!message) {
     return res.status(400).json({ detail: "Décrivez ce que vous recherchez." });
   }
@@ -4134,6 +4685,17 @@ api.post("/buyer-assistant/search/", async (req, res) => {
       currency: String(req.body?.currency || "").trim(),
       city: String(req.body?.city || "").trim(),
     });
+    if (Array.isArray(result?.results)) {
+      result.results = result.results
+        .map((item) => {
+          const prod = store.products.find((p) => p.id === item.id);
+          const sponsored = prod
+            ? isProductBoosted(store, prod.id) || isSellerSponsored(store, prod.seller_id)
+            : false;
+          return { ...item, is_sponsored: Boolean(sponsored) };
+        })
+        .sort((a, b) => Number(Boolean(b.is_sponsored)) - Number(Boolean(a.is_sponsored)));
+    }
     return res.json(result);
   } catch (err) {
     return res.status(err.statusCode || 502).json({
@@ -4146,15 +4708,44 @@ api.get("/visual-search/config/", (_req, res) => {
   return res.json({ enabled: isAiConfigured() || Boolean(process.env.VISUAL_SEARCH_PROVIDER) });
 });
 
-api.post("/visual-search/search/", upload.single("image"), async (req, res) => {
-  if (!req.file?.buffer) {
+api.post("/visual-search/search/", requireAuth, aiSearchRateLimiter, upload.single("image"), async (req, res) => {
+  if (!req.file?.buffer?.length) {
     return res.status(400).json({ detail: "Sélectionnez une image à analyser." });
+  }
+  const detectedMime = detectRasterImageMime(req.file.buffer);
+  if (!detectedMime) {
+    return res.status(400).json({ detail: "Format d'image invalide (JPEG, PNG, WebP, GIF, AVIF ou HEIC uniquement)." });
+  }
+  if (!req.user.is_staff) {
+    const quota = checkVisualSearchQuota(store, req.user.id);
+    if (!quota.allowed) {
+      return res.status(403).json({
+        code: "visual_search_quota_exceeded",
+        detail: quota.detail,
+        limit: quota.limit,
+        used: quota.used,
+      });
+    }
   }
   try {
     const result = await runVisualSearch(store, {
       buffer: req.file.buffer,
-      mimeType: req.file.mimetype || "image/jpeg",
+      mimeType: detectedMime,
     });
+    if (!req.user.is_staff) {
+      consumeVisualSearch(store, req.user.id);
+    }
+    if (Array.isArray(result?.results)) {
+      result.results = result.results
+        .map((item) => {
+          const prod = store.products.find((p) => p.id === item.id);
+          const sponsored = prod
+            ? isProductBoosted(store, prod.id) || isSellerSponsored(store, prod.seller_id)
+            : false;
+          return { ...item, is_sponsored: Boolean(sponsored) };
+        })
+        .sort((a, b) => Number(Boolean(b.is_sponsored)) - Number(Boolean(a.is_sponsored)));
+    }
     return res.json(result);
   } catch (err) {
     return res.status(err.statusCode || 502).json({
@@ -4167,7 +4758,13 @@ api.get("/seller-assistant/config/", (_req, res) => {
   return res.json({ enabled: isAiConfigured() || Boolean(process.env.SELLER_ASSISTANT_PROVIDER) });
 });
 
-api.post("/seller-assistant/suggestions/", requireAuth, upload.array("images", 3), async (req, res) => {
+api.post("/seller-assistant/suggestions/", requireAuth, aiSearchRateLimiter, upload.array("images", 3), async (req, res) => {
+  if (!req.user.is_staff) {
+    const ent = checkSellerAiEntitlement(store, req.user.id);
+    if (!ent.allowed) {
+      return res.status(403).json({ code: "plan_upgrade_required", detail: ent.detail });
+    }
+  }
   const rawUrls = req.body?.image_urls;
   let imageUrls = [];
   if (Array.isArray(rawUrls)) {
@@ -4211,9 +4808,27 @@ api.post("/seller-assistant/suggestions/", requireAuth, upload.array("images", 3
   }
 });
 
+// --- Subscriptions, Boosts, Payment Webhooks & Admin ---
+registerSubscriptionRoutes(api, { store, requireAuth, requireStaff, createNotification });
+syncSubscriptionLifecycle(store, { createNotification });
+setInterval(() => {
+  syncSubscriptionLifecycle(store, { createNotification });
+}, 60 * 60 * 1000).unref?.();
+
 // Catch-all JSON 404 for unmatched API calls
 api.use((_req, res) => {
   res.status(404).json({ detail: "Point d'accès API introuvable." });
+});
+
+// Gestionnaire d'erreurs API sans fuite de stack trace
+api.use((err, _req, res, _next) => {
+  const status = Number(err?.statusCode || err?.status) || 500;
+  if (status >= 500) {
+    console.error("[Mall API Error]", err?.message || err);
+  }
+  return res.status(status).json({
+    detail: status >= 500 ? "Erreur interne du serveur." : err?.message || "Requête invalide.",
+  });
 });
 
 app.use("/api/v1", api);
@@ -4254,7 +4869,25 @@ async function startServer() {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
 
+  function countUserWsConnections(userId) {
+    const uid = String(userId);
+    let count = wsNegotiationUsers.get(uid)?.size || 0;
+    for (const room of wsRooms.values()) {
+      for (const ws of room) {
+        if (String(ws.userId) === uid) count += 1;
+      }
+    }
+    return count;
+  }
+
   server.on("upgrade", (request, socket, head) => {
+    const origin = request.headers.origin;
+    if (origin && !isOriginAllowed(origin)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
     const reqUrl = new URL(request.url, `http://${request.headers.host || "localhost"}`);
 
     if (/^\/ws\/negotiations\/?$/.test(reqUrl.pathname)) {
@@ -4270,6 +4903,11 @@ async function startServer() {
         (payload.token_version || 1) !== (wsUser.token_version || 1)
       ) {
         socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      if (countUserWsConnections(payload.user_id) >= 10) {
+        socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
         socket.destroy();
         return;
       }
@@ -4317,6 +4955,11 @@ async function startServer() {
     );
     if (!conv) {
       socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    if (countUserWsConnections(payload.user_id) >= 10) {
+      socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
       socket.destroy();
       return;
     }

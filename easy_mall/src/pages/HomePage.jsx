@@ -7,6 +7,7 @@ import { useAuth } from "../features/auth/AuthContext";
 import { SiteHeader } from "../components/layout/SiteHeader";
 import { SiteFooter } from "../components/layout/SiteFooter";
 import { ProductCard } from "../components/catalog/ProductCard";
+import { SubscriptionBanner } from "../components/subscriptions/SubscriptionBanner";
 import { SectionHeading, LoadingBlock, ErrorBlock } from "../components/ui/StatusBlocks";
 import { cx } from "../styles/theme";
 import serviceTechRepairImg from "../assets/images/service_diverse_tech_repair.jpg";
@@ -162,7 +163,16 @@ export default function MallHomePage() {
   const [popularLoaded, setPopularLoaded] = useState(false);
   const [heroIndex, setHeroIndex] = useState(0);
   const [heroPaused, setHeroPaused] = useState(false);
-  const [data, setData] = useState({ loading: true, error: null, categories: [], recentProducts: [], recentServices: [], popularProducts: [], popularServices: [] });
+  const [data, setData] = useState({
+    loading: true,
+    error: null,
+    categories: [],
+    recentProducts: [],
+    recentServices: [],
+    popularProducts: [],
+    popularServices: [],
+    allPublished: [],
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -170,14 +180,15 @@ export default function MallHomePage() {
       try {
         const results = await Promise.allSettled([
           fetchCategories(),
-          fetchProducts({ item_type: "product", ordering: "-created_at", page_size: 8 }),
-          fetchProducts({ item_type: "service", ordering: "-created_at", page_size: 8 }),
+          fetchProducts({ item_type: "product", ordering: "-created_at", page_size: 12 }),
+          fetchProducts({ item_type: "service", ordering: "-created_at", page_size: 12 }),
+          fetchProducts({ ordering: "-created_at", page_size: 60 }),
         ]);
         if (cancelled) return;
-        const [categories, recentProducts, recentServices] = results.map(
+        const [categories, recentProducts, recentServices, allPublished] = results.map(
           (result) => result.status === "fulfilled" ? result.value : []
         );
-        const failedRequest = results.find((result) => result.status === "rejected");
+        const failedRequest = results.slice(0, 3).find((result) => result.status === "rejected");
         setData({
           loading: false,
           error: failedRequest ? `Certaines sections n’ont pas pu être chargées : ${failedRequest.reason?.message || "erreur réseau"}` : null,
@@ -186,6 +197,7 @@ export default function MallHomePage() {
           recentServices,
           popularProducts: [],
           popularServices: [],
+          allPublished,
         });
       } catch (err) {
         if (!cancelled) setData((s) => ({ ...s, loading: false, error: err.message }));
@@ -269,10 +281,60 @@ export default function MallHomePage() {
     }
   }
 
-  const { loading, error, categories, recentProducts, recentServices, popularProducts, popularServices } = data;
+  const { loading, error, categories, recentProducts, recentServices, popularProducts, popularServices, allPublished } = data;
   // Pas encore de champ "prix barré" côté backend : en attendant, les récents au meilleur prix.
-  const deals = [...recentProducts].sort((a, b) => Number(a.price) - Number(b.price)).slice(0, 4);
-  const sellers = deriveTopSellers([...recentProducts, ...recentServices, ...popularProducts, ...popularServices]);
+  const deals = [...recentProducts].sort((a, b) => Number(a.price) - Number(b.price)).slice(0, 8);
+  const sellers = deriveTopSellers([...allPublished, ...recentProducts, ...recentServices, ...popularProducts, ...popularServices]);
+
+  const categorySections = (() => {
+    const byCategory = new Map();
+    const seenIds = new Set();
+    const pool = [...allPublished, ...recentProducts, ...recentServices, ...popularProducts, ...popularServices];
+
+    pool.forEach((product) => {
+      if (!product || !product.id || seenIds.has(product.id)) return;
+      seenIds.add(product.id);
+      const rawKey = product.category || product.category_name;
+      if (!rawKey) return;
+      const key = String(rawKey);
+      if (!byCategory.has(key)) {
+        byCategory.set(key, {
+          id: product.category ? String(product.category) : "",
+          name: product.category_name || "Autres annonces",
+          category_type: product.item_type === "service" ? "service" : "product",
+          items: [],
+        });
+      }
+      byCategory.get(key).items.push(product);
+    });
+
+    const ordered = [];
+    const usedKeys = new Set();
+
+    categories.forEach((category) => {
+      const idKey = String(category.id);
+      const nameKey = String(category.name || "");
+      const matchKey = byCategory.has(idKey) ? idKey : byCategory.has(nameKey) ? nameKey : null;
+      if (matchKey) {
+        const bucket = byCategory.get(matchKey);
+        ordered.push({
+          id: category.id,
+          name: category.name,
+          category_type: category.category_type || bucket.category_type,
+          items: bucket.items,
+        });
+        usedKeys.add(matchKey);
+      }
+    });
+
+    byCategory.forEach((bucket, key) => {
+      if (!usedKeys.has(key) && bucket.items.length > 0) {
+        ordered.push(bucket);
+      }
+    });
+
+    return ordered;
+  })();
 
   return (
     <div className={cx("min-h-screen font-sans transition-colors duration-300", t.pageBg, t.textPrimary)}>
@@ -355,14 +417,22 @@ export default function MallHomePage() {
         <section className="mx-auto max-w-7xl px-4 pt-10 sm:px-6"><ErrorBlock message={error} t={t} /></section>
       )}
 
+      <section className="mx-auto max-w-7xl px-4 pt-10 sm:px-6">
+        <SubscriptionBanner />
+      </section>
+
       <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6">
         <SectionHeading title="Catégories populaires" t={t} />
         {loading ? <LoadingBlock t={t} /> : categories.length === 0 ? (
           <p className={cx("text-sm", t.textMuted)}>Aucune catégorie pour le moment.</p>
         ) : (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
-            {categories.slice(0, 8).map((category) => (
-              <Link key={category.id} to={`/catalogue?category=${category.id}&item_type=${category.category_type}`} className={cx("flex flex-col items-center gap-2 rounded-2xl border p-4 text-center transition hover:border-indigo-400 hover:shadow-sm", t.cardBorder, t.cardBg)}>
+          <div className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain pb-2">
+            {categories.map((category) => (
+              <Link
+                key={category.id}
+                to={`/catalogue?category=${category.id}&item_type=${category.category_type}`}
+                className={cx("flex min-w-[8.5rem] shrink-0 snap-start flex-col items-center gap-2 rounded-2xl border p-4 text-center transition hover:border-indigo-400 hover:shadow-sm", t.cardBorder, t.cardBg)}
+              >
                 {category.icon_url ? <img src={category.icon_url} alt="" className="h-5 w-5" /> : <Tag className="h-5 w-5 text-indigo-600" />}
                 <span className={cx("text-xs font-medium", t.textPrimary)}>{category.name}</span>
               </Link>
@@ -399,6 +469,36 @@ export default function MallHomePage() {
           <Link to="/catalogue?item_type=service" className="mt-5 inline-flex text-sm font-semibold text-emerald-700 hover:underline">Tous les services</Link>
         </div>
       </section>
+
+      {!loading && categorySections.map((section, idx) => {
+        const typeParam = section.category_type === "service" || section.category_type === "product"
+          ? `&item_type=${section.category_type}`
+          : "";
+        const linkTo = section.id
+          ? `/catalogue?category=${section.id}${typeParam}`
+          : `/catalogue?search=${encodeURIComponent(section.name)}`;
+        return (
+          <section key={section.id || section.name} className={cx("py-14", idx % 2 === 1 && t.surfaceAlt)}>
+            <div className="mx-auto max-w-7xl px-4 sm:px-6">
+              <SectionHeading
+                eyebrow={section.category_type === "service" ? "Services" : "Catégorie"}
+                title={section.name}
+                t={t}
+              />
+              <ProductRail products={section.items.slice(0, 12)} t={t} onToggleFavorite={handleToggleFavorite} />
+              <Link
+                to={linkTo}
+                className={cx(
+                  "mt-5 inline-flex text-sm font-semibold hover:underline",
+                  section.category_type === "service" ? "text-emerald-700" : "text-indigo-600"
+                )}
+              >
+                Voir tout dans {section.name}
+              </Link>
+            </div>
+          </section>
+        );
+      })}
 
       <div ref={popularSectionsRef}>
       <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6">

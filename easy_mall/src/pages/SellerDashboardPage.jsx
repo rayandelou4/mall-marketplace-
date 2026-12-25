@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Plus, Pencil, Trash2, Eye, Heart, Package, TrendingUp, MapPin, ShoppingBag, Star, MessageCircle } from "lucide-react";
+import { Plus, Pencil, Trash2, Eye, Heart, Package, TrendingUp, MapPin, ShoppingBag, Star, MessageCircle, Flame, Download } from "lucide-react";
 import { SiteHeader } from "../components/layout/SiteHeader";
 import { SiteFooter } from "../components/layout/SiteFooter";
 import { SectionHeading, LoadingBlock, ErrorBlock } from "../components/ui/StatusBlocks";
@@ -15,6 +15,7 @@ import { VerificationPanel } from "../components/seller/VerificationPanel";
 import { SellerLocalizationPanel } from "../components/seller/SellerLocalizationPanel";
 import { SellerPromotionsPanel } from "../components/seller/SellerPromotionsPanel";
 import { startConversation } from "../features/messaging/api";
+import { activateListingBoost, downloadSellerStatsCsv } from "../features/subscriptions/api";
 
 const STATUS_LABELS = { draft: "Brouillon", published: "Publié", sold: "Vendu", archived: "Archivé" };
 const MODERATION_LABELS = { pending: "En attente de validation", approved: "Visible", rejected: "Refusée" };
@@ -46,7 +47,7 @@ export default function SellerDashboardPage() {
 
   useEffect(() => {
     const section = searchParams.get("section");
-    setActiveSection(["sales", "verification", "localization", "promotions"].includes(section) ? section : "products");
+    setActiveSection(["sales", "analytics", "verification", "localization", "promotions"].includes(section) ? section : "products");
   }, [searchParams]);
 
   function loadProducts() {
@@ -99,6 +100,8 @@ export default function SellerDashboardPage() {
     return () => { active = false; };
   }, [isAuthenticated]);
 
+  const [subNotice, setSubNotice] = useState(null);
+
   async function handleDelete(product) {
     if (!window.confirm(`Supprimer « ${product.title} » ?`)) return;
     try {
@@ -106,6 +109,34 @@ export default function SellerDashboardPage() {
       loadProducts();
     } catch (err) {
       window.alert(err.message);
+    }
+  }
+
+  async function handleBoostProduct(product) {
+    setSubNotice(null);
+    try {
+      await activateListingBoost(product.id, "24h");
+      setSubNotice({ type: "success", text: `Annonce « ${product.title} » boostée pour 24 h !` });
+      loadProducts();
+    } catch (err) {
+      setSubNotice({ type: "error", text: err.message });
+    }
+  }
+
+  async function handleExportStatsCsv() {
+    setSubNotice(null);
+    try {
+      const blob = await downloadSellerStatsCsv();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `mall-statistiques-${Date.now()}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setSubNotice({ type: "error", text: err.message });
     }
   }
 
@@ -215,138 +246,29 @@ export default function SellerDashboardPage() {
           )}
         </div>
 
-        <div className="mb-8 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-          <StatCard icon={Package} label="Annonces" value={analytics.data?.products.total ?? "—"} t={t} />
-          <StatCard icon={TrendingUp} label="Publiées" value={analytics.data?.products.published ?? "—"} t={t} />
-          <StatCard icon={ShoppingBag} label="Produits vendus · période" value={analytics.data?.period_sales?.products_sold ?? "—"} t={t} />
-          <StatCard icon={Package} label="Unités vendues · période" value={analytics.data?.period_sales?.units ?? "—"} t={t} />
-          <StatCard icon={ShoppingBag} label="Commandes reçues · période" value={analytics.data?.period_sales?.orders_received ?? "—"} t={t} />
-          <StatCard icon={ShoppingBag} label="Commandes en cours" value={analytics.data?.sales.orders_pending ?? "—"} t={t} />
-          <StatCard icon={Eye} label="Vues cumulées" value={analytics.data?.products.views ?? "—"} t={t} />
-          <StatCard icon={Heart} label="Ajouts aux favoris" value={analytics.data?.products.favorites ?? "—"} t={t} />
-          <StatCard icon={ShoppingBag} label="Ajouts au panier" value={analytics.data?.products.cart_adds ?? "—"} t={t} />
-          <StatCard icon={Star} label="Note moyenne" value={analytics.data ? `${Number(analytics.data.reviews.average).toFixed(1)} / 5` : "—"} t={t} />
-          <StatCard icon={TrendingUp} label="Conversion des visites" value={analytics.data?.conversion_rate == null ? "—" : `${analytics.data.conversion_rate}%`} t={t} />
-          <StatCard icon={TrendingUp} label="Transactions réussies" value={analytics.data?.transactions.successful ?? "—"} t={t} />
-          {analytics.data?.transactions.pending > 0 && (
-            <StatCard icon={ShoppingBag} label="Paiements en attente" value={analytics.data.transactions.pending} t={t} />
-          )}
-          {wallet && <StatCard icon={TrendingUp} label="Solde disponible" value={formatPrice(wallet.balance, wallet.currency)} t={t} />}
-        </div>
-
-        {analytics.error && <div className="mb-6"><ErrorBlock message={analytics.error} t={t} /></div>}
-        <section className={cx("mb-8 border-y py-5", t.border)} aria-labelledby="seller-analytics-title">
-          <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h2 id="seller-analytics-title" className={cx("text-lg font-semibold", t.textPrimary)}>Activité commerciale</h2>
-              <p className={cx("mt-1 text-sm", t.textMuted)}>Ventes confirmées, regroupées par période.</p>
-            </div>
-            <div className="flex flex-wrap gap-3">
-              <label className={cx("flex items-center gap-2 text-sm", t.textMuted)}>
-                Mesure
-                <select value={chartMetric} onChange={(event) => setChartMetric(event.target.value)} className={cx("rounded-lg border px-3 py-2", t.border, t.cardBg, t.textPrimary)}>
-                  <option value="units">Articles vendus</option>
-                  <option value="orders">Commandes</option>
-                  <option value="revenue">Chiffre d’affaires</option>
-                </select>
-              </label>
-              {chartMetric === "revenue" && revenueCurrencies.length > 1 && (
-                <label className={cx("flex items-center gap-2 text-sm", t.textMuted)}>
-                  Devise
-                  <select value={selectedChartCurrency} onChange={(event) => setChartCurrency(event.target.value)} className={cx("rounded-lg border px-3 py-2", t.border, t.cardBg, t.textPrimary)}>
-                    {revenueCurrencies.map((currency) => <option key={currency} value={currency}>{currency}</option>)}
-                  </select>
-                </label>
-              )}
-              <label className={cx("flex items-center gap-2 text-sm", t.textMuted)}>
-                Période
-                <select value={period} onChange={(event) => setPeriod(event.target.value)} className={cx("rounded-lg border px-3 py-2", t.border, t.cardBg, t.textPrimary)}>
-                  <option value="daily">Quotidienne · 30 jours</option>
-                  <option value="weekly">Hebdomadaire · 12 semaines</option>
-                  <option value="monthly">Mensuelle · 12 mois</option>
-                  <option value="yearly">Annuelle · 5 ans</option>
-                </select>
-              </label>
-            </div>
-          </div>
-          {analytics.loading ? (
-            <LoadingBlock t={t} />
-          ) : chartSeries.length === 0 ? (
-            <p className={cx("py-10 text-center text-sm", t.textMuted)}>Aucune vente livrée sur cette période.</p>
-          ) : (
-            <div className="flex h-44 items-end gap-2 overflow-x-auto border-b px-1" role="img" aria-label={`${chartMetric} par période`}>
-              {chartSeries.map((bucket) => (
-                <div key={bucket.date} className="flex h-full min-w-10 flex-1 flex-col items-center justify-end gap-2 pb-2">
-                  <span className={cx("text-[10px] font-medium", t.textMuted)}>{chartMetric === "revenue" ? formatPrice(bucket.revenue, bucket.currency) : bucket[chartMetric]}</span>
-                  <div
-                    className="w-full max-w-10 rounded-t-sm bg-emerald-500/80"
-                    style={{ height: `${Math.max(6, (Number(chartMetric === "revenue" ? bucket.revenue : bucket[chartMetric]) / maxChartValue) * 78)}%` }}
-                    title={chartMetric === "revenue" ? formatPrice(bucket.revenue, bucket.currency) : `${bucket[chartMetric]} ${chartMetric === "units" ? "article(s)" : "commande(s)"}`}
-                  />
-                  <span className={cx("whitespace-nowrap text-[10px]", t.textMuted)}>
-                    {new Intl.DateTimeFormat("fr", { day: "numeric", month: "short" }).format(new Date(bucket.date))}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          <p className={cx("mt-4 text-sm", t.textMuted)}>
-            Chiffre d’affaires confirmé sur la période : <span className={cx("font-semibold", t.textPrimary)}>{periodRevenueSummary}</span>
-            <span className="mx-2">·</span>
-            Cumulé : <span className={cx("font-semibold", t.textPrimary)}>{revenueSummary}</span>
-          </p>
-          {analytics.data?.transactions.pending_by_currency?.length > 0 && (
-            <p className={cx("mt-2 text-sm", t.textMuted)}>
-              Paiements retenus : <span className={cx("font-semibold", t.textPrimary)}>
-                {analytics.data.transactions.pending_by_currency.map(({ currency, amount }) => formatPrice(amount, currency)).join(" · ")}
-              </span>
-            </p>
-          )}
-          {(analytics.data?.products.low_stock > 0 || analytics.data?.products.low_stock_variants > 0) && (
-            <p className="mt-2 text-sm font-medium text-amber-700">
-              {analytics.data.products.low_stock} annonce(s) et {analytics.data.products.low_stock_variants} variante(s) ont un stock faible.
-            </p>
-          )}
-          {analytics.data && (
-            <p className={cx("mt-2 text-xs", t.textMuted)}>
-              {analytics.data.sales.orders} commandes livrées · {analytics.data.reviews.count} avis vérifiés
-              {analytics.data.conversion_rate === null && " · Taux de conversion indisponible sans historique des visites uniques"}
-            </p>
-          )}
-        </section>
-
-        {analytics.data && (
-          <div className="mb-10 grid gap-8 sm:grid-cols-2">
-            {[
-              { title: "Les plus consultées", items: analytics.data.sales.top_viewed, metric: (item) => `${item.views_count} vues`, key: "views_count" },
-              { title: "Les plus vendues", items: analytics.data.sales.top_products, metric: (item) => `${item.units} vendu(s)`, key: "units" },
-            ].map((list) => (
-              <section key={list.title} aria-label={list.title}>
-                <h2 className={cx("mb-3 text-sm font-semibold", t.textPrimary)}>{list.title}</h2>
-                {list.items.length === 0 ? (
-                  <p className={cx("text-sm", t.textMuted)}>Pas encore de données.</p>
-                ) : (
-                  <ol className={cx("divide-y border-y", t.border)}>
-                    {list.items.map((item) => (
-                      <li key={`${list.key}-${item.product_id || item.id}-${item.product_title || item.title}`} className="flex justify-between gap-3 py-2.5 text-sm">
-                        <span className={cx("truncate", t.textPrimary)}>{item.product_title || item.title}</span>
-                        <span className={cx("shrink-0 text-xs", t.textMuted)}>{list.metric(item)}</span>
-                      </li>
-                    ))}
-                  </ol>
-                )}
-              </section>
-            ))}
+        {subNotice && (
+          <div
+            className={cx(
+              "mb-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm",
+              subNotice.type === "success"
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+            )}
+          >
+            <span>{subNotice.text}</span>
+            <Link to="/abonnements" className="shrink-0 text-xs font-semibold underline">
+              Voir les formules
+            </Link>
           </div>
         )}
 
-        <div className={cx("mb-6 grid w-full max-w-2xl grid-cols-2 gap-1 rounded-xl border p-1 sm:flex", t.border, t.cardBg)} role="tablist" aria-label="Contenu du tableau vendeur">
+        <div className={cx("mb-6 grid w-full max-w-4xl grid-cols-2 gap-1 rounded-xl border p-1 sm:flex sm:flex-wrap", t.border, t.cardBg)} role="tablist" aria-label="Contenu du tableau vendeur">
           <button
             type="button"
             role="tab"
             aria-selected={activeSection === "products"}
             onClick={() => setActiveSection("products")}
-            className={cx("flex-1 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors", activeSection === "products" ? "bg-indigo-600 text-white" : t.textMuted)}
+            className={cx("flex-1 whitespace-nowrap rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors", activeSection === "products" ? "bg-indigo-600 text-white" : t.textMuted)}
           >
             Mes annonces ({stats.total})
           </button>
@@ -355,16 +277,25 @@ export default function SellerDashboardPage() {
             role="tab"
             aria-selected={activeSection === "sales"}
             onClick={() => setActiveSection("sales")}
-            className={cx("flex-1 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors", activeSection === "sales" ? "bg-indigo-600 text-white" : t.textMuted)}
+            className={cx("flex-1 whitespace-nowrap rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors", activeSection === "sales" ? "bg-indigo-600 text-white" : t.textMuted)}
           >
             Mes ventes ({sales.items.length})
           </button>
           <button
             type="button"
             role="tab"
+            aria-selected={activeSection === "analytics"}
+            onClick={() => setActiveSection("analytics")}
+            className={cx("flex-1 whitespace-nowrap rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors", activeSection === "analytics" ? "bg-indigo-600 text-white" : t.textMuted)}
+          >
+            Analyse
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeSection === "verification"}
             onClick={() => setActiveSection("verification")}
-            className={cx("flex-1 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors", activeSection === "verification" ? "bg-indigo-600 text-white" : t.textMuted)}
+            className={cx("flex-1 whitespace-nowrap rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors", activeSection === "verification" ? "bg-indigo-600 text-white" : t.textMuted)}
           >
             Vérification
           </button>
@@ -373,7 +304,7 @@ export default function SellerDashboardPage() {
             role="tab"
             aria-selected={activeSection === "localization"}
             onClick={() => setActiveSection("localization")}
-            className={cx("flex-1 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors", activeSection === "localization" ? "bg-indigo-600 text-white" : t.textMuted)}
+            className={cx("flex-1 whitespace-nowrap rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors", activeSection === "localization" ? "bg-indigo-600 text-white" : t.textMuted)}
           >
             Localisation & livraison
           </button>
@@ -382,13 +313,147 @@ export default function SellerDashboardPage() {
             role="tab"
             aria-selected={activeSection === "promotions"}
             onClick={() => setActiveSection("promotions")}
-            className={cx("flex-1 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors", activeSection === "promotions" ? "bg-indigo-600 text-white" : t.textMuted)}
+            className={cx("flex-1 whitespace-nowrap rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors", activeSection === "promotions" ? "bg-indigo-600 text-white" : t.textMuted)}
           >
             Promotions
           </button>
         </div>
 
-        {activeSection === "promotions" ? (
+        {activeSection === "analytics" ? (
+          <>
+            <div className="mb-8 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+              <StatCard icon={Package} label="Annonces" value={analytics.data?.products.total ?? "—"} t={t} />
+              <StatCard icon={TrendingUp} label="Publiées" value={analytics.data?.products.published ?? "—"} t={t} />
+              <StatCard icon={ShoppingBag} label="Produits vendus · période" value={analytics.data?.period_sales?.products_sold ?? "—"} t={t} />
+              <StatCard icon={Package} label="Unités vendues · période" value={analytics.data?.period_sales?.units ?? "—"} t={t} />
+              <StatCard icon={ShoppingBag} label="Commandes reçues · période" value={analytics.data?.period_sales?.orders_received ?? "—"} t={t} />
+              <StatCard icon={ShoppingBag} label="Commandes en cours" value={analytics.data?.sales.orders_pending ?? "—"} t={t} />
+              <StatCard icon={Eye} label="Vues cumulées" value={analytics.data?.products.views ?? "—"} t={t} />
+              <StatCard icon={Heart} label="Ajouts aux favoris" value={analytics.data?.products.favorites ?? "—"} t={t} />
+              <StatCard icon={ShoppingBag} label="Ajouts au panier" value={analytics.data?.products.cart_adds ?? "—"} t={t} />
+              <StatCard icon={Star} label="Note moyenne" value={analytics.data ? `${Number(analytics.data.reviews.average).toFixed(1)} / 5` : "—"} t={t} />
+              <StatCard icon={TrendingUp} label="Conversion des visites" value={analytics.data?.conversion_rate == null ? "—" : `${analytics.data.conversion_rate}%`} t={t} />
+              <StatCard icon={TrendingUp} label="Transactions réussies" value={analytics.data?.transactions.successful ?? "—"} t={t} />
+              {analytics.data?.transactions.pending > 0 && (
+                <StatCard icon={ShoppingBag} label="Paiements en attente" value={analytics.data.transactions.pending} t={t} />
+              )}
+              {wallet && <StatCard icon={TrendingUp} label="Solde disponible" value={formatPrice(wallet.balance, wallet.currency)} t={t} />}
+            </div>
+
+            {analytics.error && <div className="mb-6"><ErrorBlock message={analytics.error} t={t} /></div>}
+            <section className={cx("mb-8 border-y py-5", t.border)} aria-labelledby="seller-analytics-title">
+              <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h2 id="seller-analytics-title" className={cx("text-lg font-semibold", t.textPrimary)}>Activité commerciale</h2>
+                  <p className={cx("mt-1 text-sm", t.textMuted)}>Ventes confirmées, regroupées par période.</p>
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={handleExportStatsCsv}
+                    className={cx("inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-sm font-medium", t.border, t.cardBg, t.textPrimary)}
+                  >
+                    <Download className="h-4 w-4" /> Export CSV
+                  </button>
+                  <label className={cx("flex items-center gap-2 text-sm", t.textMuted)}>
+                    Mesure
+                    <select value={chartMetric} onChange={(event) => setChartMetric(event.target.value)} className={cx("rounded-lg border px-3 py-2", t.border, t.cardBg, t.textPrimary)}>
+                      <option value="units">Articles vendus</option>
+                      <option value="orders">Commandes</option>
+                      <option value="revenue">Chiffre d’affaires</option>
+                    </select>
+                  </label>
+                  {chartMetric === "revenue" && revenueCurrencies.length > 1 && (
+                    <label className={cx("flex items-center gap-2 text-sm", t.textMuted)}>
+                      Devise
+                      <select value={selectedChartCurrency} onChange={(event) => setChartCurrency(event.target.value)} className={cx("rounded-lg border px-3 py-2", t.border, t.cardBg, t.textPrimary)}>
+                        {revenueCurrencies.map((currency) => <option key={currency} value={currency}>{currency}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  <label className={cx("flex items-center gap-2 text-sm", t.textMuted)}>
+                    Période
+                    <select value={period} onChange={(event) => setPeriod(event.target.value)} className={cx("rounded-lg border px-3 py-2", t.border, t.cardBg, t.textPrimary)}>
+                      <option value="daily">Quotidienne · 30 jours</option>
+                      <option value="weekly">Hebdomadaire · 12 semaines</option>
+                      <option value="monthly">Mensuelle · 12 mois</option>
+                      <option value="yearly">Annuelle · 5 ans</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+              {analytics.loading ? (
+                <LoadingBlock t={t} />
+              ) : chartSeries.length === 0 ? (
+                <p className={cx("py-10 text-center text-sm", t.textMuted)}>Aucune vente livrée sur cette période.</p>
+              ) : (
+                <div className="flex h-44 items-end gap-2 overflow-x-auto border-b px-1" role="img" aria-label={`${chartMetric} par période`}>
+                  {chartSeries.map((bucket) => (
+                    <div key={bucket.date} className="flex h-full min-w-10 flex-1 flex-col items-center justify-end gap-2 pb-2">
+                      <span className={cx("text-[10px] font-medium", t.textMuted)}>{chartMetric === "revenue" ? formatPrice(bucket.revenue, bucket.currency) : bucket[chartMetric]}</span>
+                      <div
+                        className="w-full max-w-10 rounded-t-sm bg-emerald-500/80"
+                        style={{ height: `${Math.max(6, (Number(chartMetric === "revenue" ? bucket.revenue : bucket[chartMetric]) / maxChartValue) * 78)}%` }}
+                        title={chartMetric === "revenue" ? formatPrice(bucket.revenue, bucket.currency) : `${bucket[chartMetric]} ${chartMetric === "units" ? "article(s)" : "commande(s)"}`}
+                      />
+                      <span className={cx("whitespace-nowrap text-[10px]", t.textMuted)}>
+                        {new Intl.DateTimeFormat("fr", { day: "numeric", month: "short" }).format(new Date(bucket.date))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <p className={cx("mt-4 text-sm", t.textMuted)}>
+                Chiffre d’affaires confirmé sur la période : <span className={cx("font-semibold", t.textPrimary)}>{periodRevenueSummary}</span>
+                <span className="mx-2">·</span>
+                Cumulé : <span className={cx("font-semibold", t.textPrimary)}>{revenueSummary}</span>
+              </p>
+              {analytics.data?.transactions.pending_by_currency?.length > 0 && (
+                <p className={cx("mt-2 text-sm", t.textMuted)}>
+                  Paiements retenus : <span className={cx("font-semibold", t.textPrimary)}>
+                    {analytics.data.transactions.pending_by_currency.map(({ currency, amount }) => formatPrice(amount, currency)).join(" · ")}
+                  </span>
+                </p>
+              )}
+              {(analytics.data?.products.low_stock > 0 || analytics.data?.products.low_stock_variants > 0) && (
+                <p className="mt-2 text-sm font-medium text-amber-700">
+                  {analytics.data.products.low_stock} annonce(s) et {analytics.data.products.low_stock_variants} variante(s) ont un stock faible.
+                </p>
+              )}
+              {analytics.data && (
+                <p className={cx("mt-2 text-xs", t.textMuted)}>
+                  {analytics.data.sales.orders} commandes livrées · {analytics.data.reviews.count} avis vérifiés
+                  {analytics.data.conversion_rate === null && " · Taux de conversion indisponible sans historique des visites uniques"}
+                </p>
+              )}
+            </section>
+
+            {analytics.data && (
+              <div className="mb-10 grid gap-8 sm:grid-cols-2">
+                {[
+                  { title: "Les plus consultées", items: analytics.data.sales.top_viewed, metric: (item) => `${item.views_count} vues`, key: "views_count" },
+                  { title: "Les plus vendues", items: analytics.data.sales.top_products, metric: (item) => `${item.units} vendu(s)`, key: "units" },
+                ].map((list) => (
+                  <section key={list.title} aria-label={list.title}>
+                    <h2 className={cx("mb-3 text-sm font-semibold", t.textPrimary)}>{list.title}</h2>
+                    {list.items.length === 0 ? (
+                      <p className={cx("text-sm", t.textMuted)}>Pas encore de données.</p>
+                    ) : (
+                      <ol className={cx("divide-y border-y", t.border)}>
+                        {list.items.map((item) => (
+                          <li key={`${list.key}-${item.product_id || item.id}-${item.product_title || item.title}`} className="flex justify-between gap-3 py-2.5 text-sm">
+                            <span className={cx("truncate", t.textPrimary)}>{item.product_title || item.title}</span>
+                            <span className={cx("shrink-0 text-xs", t.textMuted)}>{list.metric(item)}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </section>
+                ))}
+              </div>
+            )}
+          </>
+        ) : activeSection === "promotions" ? (
           <SellerPromotionsPanel t={t} />
         ) : activeSection === "localization" ? (
           <SellerLocalizationPanel t={t} />
@@ -451,6 +516,21 @@ export default function SellerDashboardPage() {
                     <button type="button" onClick={() => toggleStockHistory(p.id)} className="text-xs font-semibold text-indigo-600 hover:underline">
                       {openStockHistory === p.id ? "Masquer l’historique" : "Historique du stock"}
                     </button>
+                  )}
+                  {p.status === "published" && !p.is_boosted && (
+                    <button
+                      type="button"
+                      onClick={() => handleBoostProduct(p)}
+                      className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
+                      title="Booster cette annonce 24 h"
+                    >
+                      <Flame className="h-3.5 w-3.5" /> Booster
+                    </button>
+                  )}
+                  {p.is_boosted && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                      <Flame className="h-3 w-3" /> Boostée
+                    </span>
                   )}
                   <Link to={`/vendeur/annonces/${p.id}/modifier`} className={cx("rounded-full border p-2", t.border)} aria-label="Modifier">
                     <Pencil className="h-3.5 w-3.5" />

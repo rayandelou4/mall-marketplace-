@@ -166,7 +166,10 @@ export async function sendVerificationCodeEmail({ to, firstName, code }) {
 
   const result = await sendEmail({ to, subject, text, html });
   if (result.provider === "demo") {
-    console.info(`[Mall] Verification code for ${to}: ${code} (demo fallback: 123456)`);
+    console.info("[Mall] Verification code generated (demo provider — configure RESEND_API_KEY or SMTP_* for real delivery).");
+    if (process.env.NODE_ENV !== "production" && process.env.ALLOW_DEV_OTP_CONSOLE === "true") {
+      console.info(`[Mall][DEV_ONLY] Verification OTP: ${code}`);
+    }
   }
   return result;
 }
@@ -185,7 +188,10 @@ export async function sendPasswordResetCodeEmail({ to, firstName, code }) {
 
   const result = await sendEmail({ to, subject, text, html });
   if (result.provider === "demo") {
-    console.info(`[Mall] Password reset code for ${to}: ${code} (demo fallback: 123456)`);
+    console.info("[Mall] Password reset code generated (demo provider — configure RESEND_API_KEY or SMTP_* for real delivery).");
+    if (process.env.NODE_ENV !== "production" && process.env.ALLOW_DEV_OTP_CONSOLE === "true") {
+      console.info(`[Mall][DEV_ONLY] Password reset OTP: ${code}`);
+    }
   }
   return result;
 }

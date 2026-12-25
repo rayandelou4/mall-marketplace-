@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, useSearchParams } from "react-router-dom";
 import {
   BadgeCheck,
+  Crown,
   FolderTree,
   LayoutDashboard,
   Package,
@@ -56,6 +57,7 @@ import {
   AdminProductsSection,
   AdminUsersSection,
 } from "../features/admin/AdminOperationsSections";
+import { AdminSubscriptionsPanel } from "../components/admin/AdminSubscriptionsPanel";
 import { cx } from "../styles/theme";
 
 const VALID_SECTIONS = new Set([
@@ -66,6 +68,7 @@ const VALID_SECTIONS = new Set([
   "users",
   "orders",
   "categories",
+  "subscriptions",
   "governance",
 ]);
 
@@ -542,6 +545,7 @@ export default function AdminDashboardPage({ initialSection = "overview" }) {
     { id: "users", label: "Utilisateurs", icon: Users },
     { id: "orders", label: "Commandes", icon: ShoppingBag },
     { id: "categories", label: "Catégories", icon: FolderTree },
+    { id: "subscriptions", label: "Abonnements", icon: Crown },
     { id: "governance", label: "Règles & Audit", icon: Settings2 },
   ];
 
@@ -747,6 +751,16 @@ export default function AdminDashboardPage({ initialSection = "overview" }) {
                     onDeleteCategory={handleDeleteCategory}
                     actionBusy={actionBusy}
                     t={t}
+                  />
+                )}
+
+                {section === "subscriptions" && (
+                  <AdminSubscriptionsPanel
+                    t={t}
+                    onNotify={({ error, success }) => {
+                      if (error) setBannerError(error);
+                      if (success) setBannerSuccess(success);
+                    }}
                   />
                 )}
 

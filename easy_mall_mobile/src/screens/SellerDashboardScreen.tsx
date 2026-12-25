@@ -14,6 +14,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { deleteProduct, fetchMyProducts, fetchStockHistory } from "../api/catalog";
+import { activateBoostOnListing } from "../api/subscriptions";
 import {
   createDeliveryOption,
   createPickupLocation,
@@ -67,7 +68,7 @@ export function SellerDashboardScreen() {
   const route = useRoute<RouteProp<RootStackParamList, "SellerDashboard">>();
 
   const [tab, setTab] = useState<DashTab>(
-    (route.params?.initialSection as DashTab) || "overview"
+    (route.params?.initialSection as DashTab) || "listings"
   );
   const [period, setPeriod] = useState<"daily" | "weekly" | "monthly" | "yearly">("weekly");
   const [analytics, setAnalytics] = useState<SellerAnalytics | null>(null);
@@ -188,9 +189,9 @@ export function SellerDashboardScreen() {
         value={tab}
         onChange={setTab}
         options={[
-          { value: "overview", label: "Analytique" },
           { value: "listings", label: `Annonces (${listings.length})` },
           { value: "sales", label: `Ventes (${sales.length})` },
+          { value: "overview", label: "Analytique" },
           { value: "verification", label: "Vérification" },
           { value: "localization", label: "Livraison" },
           { value: "promotions", label: "Promotions" },
@@ -324,6 +325,28 @@ export function SellerDashboardScreen() {
                     small
                     onPress={() => handleOpenStockHistory(p.id)}
                   />
+                  {p.status === "published" ? (
+                    <PrimaryButton
+                      title="Booster"
+                      variant="primary"
+                      small
+                      onPress={async () => {
+                        try {
+                          await activateBoostOnListing(p.id, "24h");
+                          Alert.alert("Boost activé", `« ${p.title} » est mis en avant pour 24 h.`);
+                        } catch (err) {
+                          Alert.alert(
+                            "Boost indisponible",
+                            err instanceof Error ? err.message : "Consultez les abonnements.",
+                            [
+                              { text: "Fermer", style: "cancel" },
+                              { text: "Voir les formules", onPress: () => navigation.navigate("Subscriptions") },
+                            ]
+                          );
+                        }
+                      }}
+                    />
+                  ) : null}
                   <PrimaryButton
                     title="Supprimer"
                     variant="danger"

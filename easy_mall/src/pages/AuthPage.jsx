@@ -68,7 +68,7 @@ function GoogleButton({ t, isDark, authConfig, loading, onGoogleCredential }) {
           },
           ux_mode: "popup",
         });
-        containerRef.current.innerHTML = "";
+        containerRef.current.replaceChildren();
         const width = Math.min(Math.max(containerRef.current.offsetWidth || 340, 220), 400);
         google.accounts.id.renderButton(containerRef.current, {
           type: "standard",
@@ -501,7 +501,7 @@ function PasswordResetCodeForm({ t, loading, onSubmit, onSwitch, initialEmail = 
         label="Code de vérification"
         value={code}
         onChange={(value) => setCode(value.replace(/\D/g, "").slice(0, 6))}
-        placeholder="123456"
+        placeholder="Code à 6 chiffres"
         maxLength={6}
         inputMode="numeric"
         required
@@ -597,7 +597,7 @@ function VerifyEmailForm({ t, loading, onSubmit, initialEmail = "", initialPassw
         type="text"
         value={code}
         onChange={(value) => setCode(value.replace(/\D/g, "").slice(0, 6))}
-        placeholder="123456"
+        placeholder="Code à 6 chiffres"
         maxLength={6}
         inputMode="numeric"
         required
@@ -633,7 +633,14 @@ function AuthShell({ t, isDark, onToggleTheme, title, subtitle, children }) {
     <div className={cx("flex min-h-screen items-center justify-center px-4 py-10 transition-colors", t.pageBg)}>
       <div className="w-full max-w-md">
         <div className="mb-6 flex items-center justify-between">
-          <span className="text-2xl font-semibold text-indigo-600">Mall</span>
+          <Link to="/" className="flex items-center gap-2.5">
+            <img
+              src="/logo.png"
+              alt="Logo Mall"
+              className="h-10 w-10 shrink-0 rounded-xl object-contain"
+            />
+            <span className="text-2xl font-semibold text-indigo-600">Mall</span>
+          </Link>
           <button onClick={onToggleTheme} aria-label="Changer de thème" className={cx("rounded-full border p-2", t.border)}>
             {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>

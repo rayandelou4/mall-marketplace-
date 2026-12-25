@@ -1,3 +1,5 @@
+import dns from "node:dns/promises";
+import net from "node:net";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { isProductAvailable, serializeProductList } from "./serializers.js";
 
@@ -39,24 +41,49 @@ function normalizeText(value) {
     .replace(/[\u0300-\u036f]/g, "");
 }
 
+function isBlockedIpAddress(rawIp) {
+  const ip = String(rawIp || "").trim().toLowerCase();
+  if (!ip) return true;
+  if (ip.startsWith("::ffff:")) {
+    return isBlockedIpAddress(ip.slice("::ffff:".length));
+  }
+  const version = net.isIP(ip);
+  if (version === 4) {
+    const parts = ip.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // Multicast & reserved
+    return false;
+  }
+  if (version === 6) {
+    if (ip === "::" || ip === "::1") return true;
+    if (ip.startsWith("fc") || ip.startsWith("fd")) return true; // ULA
+    if (ip.startsWith("fe8") || ip.startsWith("fe9") || ip.startsWith("fea") || ip.startsWith("feb")) return true; // Link-local
+    if (ip.startsWith("ff")) return true; // Multicast
+    return false;
+  }
+  return true;
+}
+
 function isBlockedHostname(hostname) {
-  const host = hostname.toLowerCase();
+  const host = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
   if (
+    !host ||
     host === "localhost" ||
-    host === "127.0.0.1" ||
-    host === "::1" ||
-    host === "0.0.0.0" ||
+    host.endsWith(".localhost") ||
     host.endsWith(".local") ||
-    host.endsWith(".internal")
+    host.endsWith(".internal") ||
+    host === "metadata.google.internal"
   ) {
     return true;
   }
-  if (/^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)) {
-    return true;
-  }
-  const match172 = host.match(/^172\.(\d+)\./);
-  if (match172 && Number(match172[1]) >= 16 && Number(match172[1]) <= 31) {
-    return true;
+  if (net.isIP(host)) {
+    return isBlockedIpAddress(host);
   }
   return false;
 }
@@ -72,15 +99,27 @@ async function fetchSafeHttpsImagePart(rawUrl) {
     return null;
   }
   try {
-    const res = await fetch(parsed.toString(), { signal: AbortSignal.timeout(7000) });
+    const cleanHost = parsed.hostname.replace(/^\[|\]$/g, "");
+    if (!net.isIP(cleanHost)) {
+      const addresses = await dns.lookup(cleanHost, { all: true, verbatim: true });
+      if (!addresses.length || addresses.some((a) => isBlockedIpAddress(a.address))) {
+        return null;
+      }
+    }
+    const res = await fetch(parsed.toString(), {
+      redirect: "error",
+      signal: AbortSignal.timeout(7000),
+    });
     if (!res.ok) return null;
-    const contentType = (res.headers.get("content-type") || "").split(";")[0].trim();
-    if (!contentType.startsWith("image/")) return null;
+    const contentType = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"].includes(contentType)) {
+      return null;
+    }
     const arrayBuffer = await res.arrayBuffer();
     if (arrayBuffer.byteLength > 6 * 1024 * 1024) return null;
     return {
       inlineData: {
-        mimeType: contentType,
+        mimeType: contentType === "image/jpg" ? "image/jpeg" : contentType,
         data: Buffer.from(arrayBuffer).toString("base64"),
       },
     };

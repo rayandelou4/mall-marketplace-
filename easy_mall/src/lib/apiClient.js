@@ -86,7 +86,10 @@ function refreshAccessToken() {
     })
       .then(parseOrThrow)
       .then((data) => {
-        setTokens({ access: data.access });
+        setTokens({
+          access: data.access,
+          ...(data.refresh ? { refresh: data.refresh } : {}),
+        });
         return data.access;
       })
       .catch((err) => {

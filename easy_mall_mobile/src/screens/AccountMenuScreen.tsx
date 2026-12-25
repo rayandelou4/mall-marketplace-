@@ -43,11 +43,15 @@ export function AccountMenuScreen() {
     icon,
     label,
     badge,
+    iconColor,
+    iconBg,
     onPress,
   }: {
     icon: keyof typeof Ionicons.glyphMap;
     label: string;
     badge?: number;
+    iconColor?: string;
+    iconBg?: string;
     onPress: () => void;
   }) {
     return (
@@ -56,7 +60,14 @@ export function AccountMenuScreen() {
         style={[styles.row, { borderBottomColor: t.border }]}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flex: 1 }}>
-          <Ionicons name={icon} size={20} color={t.accent} />
+          <View
+            style={[
+              styles.rowIconWrap,
+              { backgroundColor: iconBg || t.accentSoft },
+            ]}
+          >
+            <Ionicons name={icon} size={18} color={iconColor || t.accent} />
+          </View>
           <Text style={{ color: t.textPrimary, fontSize: 14, fontWeight: "600" }}>{label}</Text>
         </View>
         {badge && badge > 0 ? (
@@ -176,6 +187,13 @@ export function AccountMenuScreen() {
             label="Publier une annonce"
             onPress={() => navigation.navigate("ListingForm")}
           />
+          <MenuRow
+            icon="diamond-outline"
+            iconColor="#F59E0B"
+            iconBg={theme === "dark" ? "rgba(245,158,11,0.16)" : "#FEF3C7"}
+            label="Abonnements & Boosts"
+            onPress={() => navigation.navigate("Subscriptions")}
+          />
         </View>
       ) : null}
 
@@ -203,8 +221,10 @@ export function AccountMenuScreen() {
           onPress={() => navigation.navigate("Settings")}
         />
         <MenuRow
-          icon={theme === "dark" ? "sunny-outline" : "moon-outline"}
-          label={theme === "dark" ? "Passer en thème clair" : "Passer en thème sombre"}
+          icon={theme === "dark" ? "sunny" : "moon"}
+          iconColor={theme === "dark" ? "#FBBF24" : t.accent}
+          iconBg={theme === "dark" ? t.warningBg : t.accentSoft}
+          label={theme === "dark" ? "Mode clair / sombre (passer en clair)" : "Mode clair / sombre (passer en sombre)"}
           onPress={toggleTheme}
         />
         <MenuRow
@@ -253,6 +273,13 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 8,
+  },
+  rowIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
   },
   badge: {
     minWidth: 22,

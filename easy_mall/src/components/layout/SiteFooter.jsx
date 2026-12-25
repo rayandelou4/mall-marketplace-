@@ -2,6 +2,7 @@ import React from "react";
 import { Link } from "react-router-dom";
 import { FaInstagram, FaFacebook, FaTwitter } from "react-icons/fa";
 import { cx } from "../../styles/theme";
+import { useTheme } from "../../features/theme/ThemeContext";
 import { API_BASE_URL } from "../../lib/apiClient";
 
 const COLUMNS = [
@@ -11,13 +12,22 @@ const COLUMNS = [
   { title: "Légal", links: ["Conditions d'utilisation", "Confidentialité", "Politique de litiges"] },
 ];
 
-export function SiteFooter({ t }) {
+export function SiteFooter({ t: tProp }) {
+  const { t: themeT } = useTheme();
+  const t = tProp || themeT;
   return (
     <footer className={cx("border-t py-12", t.border)}>
       <div className="mx-auto max-w-7xl px-4 sm:px-6">
         <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-5">
           <div>
-            <span className="text-2xl font-semibold text-indigo-600">Mall</span>
+            <div className="flex items-center gap-2.5">
+              <img
+                src="/logo.png"
+                alt="Logo Mall"
+                className="h-9 w-9 shrink-0 rounded-xl object-contain"
+              />
+              <span className="text-2xl font-semibold text-indigo-600">Mall</span>
+            </div>
             <p className={cx("mt-3 max-w-xs text-sm", t.textMuted)}>La marketplace d'occasion et de neuf pensée pour l'Afrique.</p>
             <div className="mt-4 flex gap-3">
               <FaInstagram className={cx("h-4 w-4", t.textMuted)} />

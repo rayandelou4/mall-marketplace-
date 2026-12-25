@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef } from "react";
+import { Text, TouchableOpacity, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import * as Notifications from "expo-notifications";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
@@ -7,8 +8,9 @@ import {
   DarkTheme,
   DefaultTheme,
   NavigationContainer,
+  useNavigation,
 } from "@react-navigation/native";
-import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import { createNativeStackNavigator, type NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { fetchConversations } from "../api/messaging";
 import { useAuth } from "../context/AuthContext";
 import {
@@ -40,14 +42,70 @@ import { SellerCatalogScreen } from "../screens/SellerCatalogScreen";
 import { SellerDashboardScreen } from "../screens/SellerDashboardScreen";
 import { SettingsScreen } from "../screens/SettingsScreen";
 import { SignupAddressScreen } from "../screens/SignupAddressScreen";
+import { SubscriptionsScreen } from "../screens/SubscriptionsScreen";
 import type { MainTabParamList, RootStackParamList } from "./types";
 
 const Tab = createBottomTabNavigator<MainTabParamList>();
 const Stack = createNativeStackNavigator<RootStackParamList>();
 const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
+function SellTabScreen() {
+  const { isAuthenticated } = useAuth();
+  const { t } = useTheme();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+
+  if (!isAuthenticated) {
+    return (
+      <View
+        style={{
+          flex: 1,
+          backgroundColor: t.pageBg,
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 24,
+          gap: 12,
+        }}
+      >
+        <View
+          style={{
+            width: 56,
+            height: 56,
+            borderRadius: 28,
+            backgroundColor: t.accentSoft,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <Ionicons name="storefront-outline" size={28} color={t.accent} />
+        </View>
+        <Text style={{ color: t.textPrimary, fontSize: 18, fontWeight: "700", textAlign: "center" }}>
+          Espace vendeur
+        </Text>
+        <Text style={{ color: t.textMuted, fontSize: 14, textAlign: "center", lineHeight: 20 }}>
+          Connectez-vous pour consulter vos annonces publiées et en ajouter de nouvelles.
+        </Text>
+        <TouchableOpacity
+          onPress={() => navigation.navigate("Auth", { initialTab: "login" })}
+          style={{
+            marginTop: 4,
+            backgroundColor: t.accent,
+            paddingHorizontal: 22,
+            paddingVertical: 12,
+            borderRadius: 12,
+          }}
+        >
+          <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "700" }}>Se connecter</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  return <SellerDashboardScreen />;
+}
+
 function MainTabs() {
   const { t } = useTheme();
+  const { isAuthenticated } = useAuth();
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
@@ -57,21 +115,47 @@ function MainTabs() {
         tabBarStyle: {
           backgroundColor: t.tabBarBg,
           borderTopColor: t.border,
-          height: 62,
+          height: 68,
           paddingBottom: 8,
           paddingTop: 6,
         },
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: "600",
+          marginTop: 2,
+        },
         tabBarActiveTintColor: t.accent,
-        tabBarInactiveTintColor: t.textMuted,
-        tabBarIcon: ({ color, size }) => {
-          const iconMap: Record<keyof MainTabParamList, keyof typeof Ionicons.glyphMap> = {
-            HomeTab: "home-outline",
-            CatalogTab: "grid-outline",
-            SellTab: "add-circle-outline",
-            MessagesTab: "chatbubbles-outline",
-            AccountTab: "person-outline",
+        tabBarInactiveTintColor: t.textSecondary,
+        tabBarIcon: ({ focused, color }) => {
+          const iconMap: Record<
+            keyof MainTabParamList,
+            { active: keyof typeof Ionicons.glyphMap; idle: keyof typeof Ionicons.glyphMap }
+          > = {
+            HomeTab: { active: "home", idle: "home-outline" },
+            CatalogTab: { active: "grid", idle: "grid-outline" },
+            SellTab: { active: "add-circle", idle: "add-circle-outline" },
+            MessagesTab: { active: "chatbubbles", idle: "chatbubbles-outline" },
+            AccountTab: { active: "person", idle: "person-outline" },
           };
-          return <Ionicons name={iconMap[route.name]} size={size} color={color} />;
+          const chosen = iconMap[route.name];
+          return (
+            <View
+              style={{
+                width: 44,
+                height: 30,
+                borderRadius: 15,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: focused ? t.accentSoft : "transparent",
+              }}
+            >
+              <Ionicons
+                name={focused ? chosen.active : chosen.idle}
+                size={21}
+                color={color}
+              />
+            </View>
+          );
         },
       })}
     >
@@ -87,8 +171,16 @@ function MainTabs() {
       />
       <Tab.Screen
         name="SellTab"
-        component={ListingFormScreen}
+        component={SellTabScreen}
         options={{ title: "Vendre" }}
+        listeners={({ navigation }) => ({
+          tabPress: (e) => {
+            if (!isAuthenticated) {
+              e.preventDefault();
+              navigation.getParent()?.navigate("Auth", { initialTab: "login" });
+            }
+          },
+        })}
       />
       <Tab.Screen
         name="MessagesTab"
@@ -240,6 +332,7 @@ export function AppNavigator() {
         <Stack.Screen name="AdminStats" component={AdminStatsScreen} options={{ title: "Admin · Pilotage" }} />
         <Stack.Screen name="AdminModeration" component={AdminModerationScreen} options={{ title: "Admin · Opérations" }} />
         <Stack.Screen name="HelpAndTerms" component={HelpAndTermsScreen} options={{ title: "Aide & Conditions" }} />
+        <Stack.Screen name="Subscriptions" component={SubscriptionsScreen} options={{ title: "Abonnements" }} />
       </Stack.Navigator>
     </NavigationContainer>
   );

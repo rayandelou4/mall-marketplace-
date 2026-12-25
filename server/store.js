@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
+import { initSubscriptionStore } from "./subscriptions.js";
 
 const DRC_PROVINCES = [
   "Bas-Uele",
@@ -83,7 +84,12 @@ export function createStore() {
     name,
   }));
 
-  const passwordHash = bcrypt.hashSync("MallDemo2026!", 8);
+  const allowDemoSeed =
+    process.env.NODE_ENV !== "production" || process.env.ALLOW_DEMO_SEED === "true";
+  const seedPassword =
+    (process.env.DEMO_SEED_PASSWORD || "").trim() ||
+    (allowDemoSeed ? crypto.randomBytes(24).toString("base64url") : crypto.randomBytes(32).toString("base64url"));
+  const passwordHash = bcrypt.hashSync(seedPassword, 12);
 
   const users = [
     {
@@ -629,7 +635,7 @@ export function createStore() {
     { id: createUuid(), seller_id: userByName["david_tech"].id, country_id: drcId, mode: "in_city", conditions: "Lubumbashi centre", fees: "10", estimated_delivery_days: 1, is_active: true },
   );
 
-  return {
+  const store = {
     countries,
     areas,
     users,
@@ -682,4 +688,7 @@ export function createStore() {
       maintenance_banner: "",
     },
   };
+
+  initSubscriptionStore(store);
+  return store;
 }

@@ -2,7 +2,29 @@ import crypto from "node:crypto";
 import { OAuth2Client } from "google-auth-library";
 import { DELIVERY_MODE_LABELS } from "./store.js";
 
-const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
+const JWT_ISSUER = "mall-marketplace";
+const JWT_AUDIENCE = "mall-api";
+
+function resolveJwtSecret() {
+  const configured = String(process.env.JWT_SECRET || "").trim();
+  if (configured) {
+    if (process.env.NODE_ENV === "production" && configured.length < 32) {
+      throw new Error("JWT_SECRET doit contenir au moins 32 caractères en production.");
+    }
+    return configured;
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("JWT_SECRET est obligatoire en production.");
+  }
+  return crypto.randomBytes(32).toString("hex");
+}
+
+const JWT_SECRET = resolveJwtSecret();
+
+export function deriveSubkey(purpose) {
+  return crypto.createHmac("sha256", JWT_SECRET).update(`mall:${purpose}:v1`).digest("hex");
+}
+
 const googleOAuthClient = new OAuth2Client();
 
 export function getGoogleClientConfig() {
@@ -163,6 +185,8 @@ export function signJwt(payload, expiresInSeconds) {
   const now = Math.floor(Date.now() / 1000);
   const fullPayload = {
     ...payload,
+    iss: JWT_ISSUER,
+    aud: JWT_AUDIENCE,
     iat: now,
     exp: now + expiresInSeconds,
     jti: crypto.randomUUID(),
@@ -180,6 +204,15 @@ export function verifyJwt(token) {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [encodedHeader, encodedPayload, signature] = parts;
+  let header;
+  try {
+    header = JSON.parse(base64UrlDecode(encodedHeader));
+  } catch {
+    return null;
+  }
+  if (!header || header.alg !== "HS256" || (header.typ && header.typ !== "JWT")) {
+    return null;
+  }
   const expected = base64UrlEncode(
     crypto.createHmac("sha256", JWT_SECRET).update(`${encodedHeader}.${encodedPayload}`).digest()
   );
@@ -190,7 +223,9 @@ export function verifyJwt(token) {
   }
   try {
     const payload = JSON.parse(base64UrlDecode(encodedPayload));
-    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
+    if (!payload || typeof payload !== "object") return null;
+    if (payload.iss !== JWT_ISSUER || payload.aud !== JWT_AUDIENCE) return null;
+    if (!Number.isFinite(payload.exp) || payload.exp < Math.floor(Date.now() / 1000)) {
       return null;
     }
     return payload;
@@ -201,14 +236,16 @@ export function verifyJwt(token) {
 
 export function issueTokens(user) {
   const tokenVersion = user.token_version || 1;
+  const accessTtl = user.is_staff ? 1800 : 3600;
+  const refreshTtl = user.is_staff ? 24 * 3600 : 7 * 86400;
   return {
     access: signJwt(
       { user_id: user.id, username: user.username, token_type: "access", token_version: tokenVersion },
-      3600
+      accessTtl
     ),
     refresh: signJwt(
       { user_id: user.id, username: user.username, token_type: "refresh", token_version: tokenVersion },
-      7 * 86400
+      refreshTtl
     ),
   };
 }
